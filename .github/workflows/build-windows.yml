@@ -42,7 +42,6 @@ jobs:
             release/Fokus-Setup.exe
             release/Fokus-Setup.exe.sig
             release/latest.json
-          overwrite_files: true
           make_latest: true
 
       - uses: actions/upload-artifact@v4

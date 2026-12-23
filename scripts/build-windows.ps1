@@ -46,3 +46,23 @@ if (-not (Test-Path "$stage\whisper\whisper-cli.exe")) { throw "whisper-cli.exe 
 & $makensis /V2 /INPUTCHARSET UTF8 "/DSTAGE=$stage" "/DOUT=$root\release\Fokus-Setup.exe" "/DICON=$root\src-tauri\icons\icon.ico" installer\fokus.nsi
 Check "makensis"
 Write-Host "`nDone: release\Fokus-Setup.exe"
+# --- Подпись установщика и генерация latest.json для автообновлений ---
+npx --yes "@tauri-apps/cli@^2" signer sign "$root\release\Fokus-Setup.exe"
+Check "tauri signer"
+
+$conf = Get-Content "$root\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+$version = $conf.version
+$sig = (Get-Content "$root\release\Fokus-Setup.exe.sig" -Raw).Trim()
+
+$latest = @{
+  version = $version
+  notes = "Fokus $version"
+  pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+  platforms = @{
+    "windows-x86_64" = @{
+      signature = $sig
+      url = "https://github.com/ttrqua/focus/releases/download/v$version/Fokus-Setup.exe"
+    }
+  }
+}
+$latest | ConvertTo-Json -Depth 5 | Set-Content "$root\release\latest.json" -Encoding utf8

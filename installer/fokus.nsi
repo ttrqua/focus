@@ -38,8 +38,13 @@ Section "Install"
 
   ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   ReadRegStr $1 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  StrCmp "$0$1" "" 0 +2
-    MessageBox MB_ICONEXCLAMATION "Не найден Microsoft Edge WebView2. Установите его с сайта Microsoft, иначе «Фокус» не запустится."
+  StrCmp "$0$1" "" 0 +3
+    IfSilent +2
+      MessageBox MB_ICONEXCLAMATION "Не найден Microsoft Edge WebView2. Установите его с сайта Microsoft, иначе «Фокус» не запустится."
+
+  ; при тихом обновлении (/S) страница Finish пропускается, поэтому запускаем приложение сами
+  IfSilent 0 +2
+    Exec '"$INSTDIR\Fokus.exe"'
 SectionEnd
 
 Section "Uninstall"
