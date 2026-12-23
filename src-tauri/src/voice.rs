@@ -51,7 +51,6 @@ fn run(dir: PathBuf, lang: &str, audio: Vec<u8>) -> Result<String, String> {
             "-m", "ggml-base.bin",
             "-l", lang,
             "-nt", "-np",
-            "--prompt", "Привет. Это пример текста с правильной пунктуацией: запятыми, точками и вопросительными знаками?",
             "-f", name.as_str(),
         ])
         .stdin(Stdio::null())
