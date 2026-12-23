@@ -47,7 +47,13 @@ fn run(dir: PathBuf, lang: &str, audio: Vec<u8>) -> Result<String, String> {
     let mut command = Command::new(dir.join("whisper-cli.exe"));
     command
         .current_dir(&dir)
-        .args(["-m", "ggml-base.bin", "-l", lang, "-nt", "-np", "-f", &name])
+        .args([
+            "-m", "ggml-base.bin",
+            "-l", lang,
+            "-nt", "-np",
+            "--prompt", "Привет. Это пример текста с правильной пунктуацией: запятыми, точками и вопросительными знаками?",
+            "-f", name.as_str(),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

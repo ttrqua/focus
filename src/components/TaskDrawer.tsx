@@ -324,7 +324,7 @@ export default function TaskDrawer() {
               : <SubEditor subs={task.subtasks} onChange={(s) => patch({ subtasks: s })} />}
           </div>
 
-          {!isNew && (
+           {!isNew && (
             <div className="card !bg-[var(--bg)] p-4">
               <div className="flex items-center gap-3">
                 <div className="grid h-9 w-9 place-items-center rounded-lg" style={{ background: tracking ? "color-mix(in srgb, var(--p1) 15%, transparent)" : "var(--bg-3)", color: tracking ? "var(--p1)" : "var(--muted)" }}>
@@ -342,12 +342,35 @@ export default function TaskDrawer() {
                   Фокус
                 </button>
               </div>
+
+              {/* Ручная правка времени */}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <button className="btn btn-ghost !h-6 !px-2 !text-[11.5px]" title="Вычесть 5 минут"
+                  onClick={() => dispatch({ type: "track/setTotal", id: task.id, seconds: task.trackedSec - 300 })}>−5 мин</button>
+                <button className="btn btn-ghost !h-6 !px-2 !text-[11.5px]" title="Добавить 5 минут"
+                  onClick={() => dispatch({ type: "track/setTotal", id: task.id, seconds: task.trackedSec + 300 })}>+5 мин</button>
+                <button className="btn btn-ghost !h-6 !px-2 !text-[11.5px]" title="Добавить ручной интервал на 15 минут"
+                  onClick={() => {
+                    const end = Date.now();
+                    dispatch({ type: "track/addEntry", id: task.id, start: end - 15 * 60_000, end });
+                  }}>+15 мин вручную</button>
+              </div>
+
               {task.entries.length > 0 && (
                 <div className="mt-3 space-y-1 border-t pt-2.5" style={{ borderColor: "var(--line)" }}>
-                  {task.entries.slice(-4).reverse().map((e) => (
-                    <div key={e.id} className="flex justify-between font-mono text-[12px]" style={{ color: "var(--muted)" }}>
+                  {task.entries.slice().reverse().slice(0, 8).map((e) => (
+                    <div key={e.id} className="group flex items-center justify-between gap-2 font-mono text-[12px]" style={{ color: "var(--muted)" }}>
                       <span>{fmtTime(e.start)} → {e.end ? fmtTime(e.end) : "сейчас"}</span>
-                      <span>{fmtDur(((e.end ?? now) - e.start) / 1000)}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span>{fmtDur(Math.max(1, ((e.end ?? now) - e.start) / 1000))}</span>
+                        {e.end && (
+                          <button className="opacity-0 transition-opacity hover:!text-[var(--danger)] group-hover:opacity-100"
+                            title="Удалить интервал"
+                            onClick={() => dispatch({ type: "track/deleteEntry", id: task.id, entryId: e.id })}>
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

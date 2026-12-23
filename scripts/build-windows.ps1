@@ -27,7 +27,7 @@ cargo build --release --features tauri/custom-protocol; Check "cargo build"
 Pop-Location
 
 Get-File "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip" "build\whisper.zip"
-Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin" "build\ggml-base.bin"
+Get-File "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin" "build\ggml-base.bin"
 Expand-Archive build\whisper.zip build\whisper -Force
 
 $stage = Join-Path $root "build\stage"

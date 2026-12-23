@@ -12,6 +12,8 @@ import { buildDaily, achStats, ACHIEVEMENTS } from "./utils/analytics";
 import { setSoundEnabled, playDone, playChime, playClick } from "./utils/sound";
 import type { ParsedTask, VoiceCommand } from "./parser";
 import { parseCommand, parseTask } from "./parser";
+import { parseVoiceCommand } from "./voiceCommands";
+import type { VoiceAction } from "./voiceCommands";
 
 const LS_KEY = "fokus-state-v2";
 const PROJECT_COLORS = ["#4da3ff", "#3ecf8e", "#ff5d6c", "#a78bfa", "#ffb224", "#2fd4e6", "#f45bb5"];
@@ -28,6 +30,11 @@ type Action =
   | { type: "task/reorder"; dragId: string; overId: string }
   | { type: "track/toggle"; id: string }
   | { type: "track/stopAll" }
+  | { type: "track/closeAt"; at: number }
+  | { type: "track/addEntry"; id: string; start: number; end: number }
+  | { type: "track/updateEntry"; id: string; entryId: string; start: number; end: number }
+  | { type: "track/deleteEntry"; id: string; entryId: string }
+  | { type: "track/setTotal"; id: string; seconds: number }
   | { type: "project/add"; project: Project }
   | { type: "project/delete"; id: string }
   | { type: "ui"; patch: Partial<AppState> }
@@ -205,6 +212,80 @@ function reducer(state: AppState, a: Action): AppState {
         }),
       };
     }
+    case "track/closeAt": {
+      return {
+        ...state,
+        tasks: state.tasks.map((t) => {
+          const open = t.entries.find((e) => !e.end);
+          if (!open) return t;
+          const end = Math.max(open.start + 1000, a.at);
+          const add = Math.max(1, Math.round((end - open.start) / 1000));
+          return {
+            ...t,
+            trackedSec: t.trackedSec + add,
+            entries: t.entries.map((e) => (e.id === open.id ? { ...e, end } : e)),
+          };
+        }),
+      };
+    }
+        case "track/addEntry": {
+      const dur = Math.max(1, Math.round((a.end - a.start) / 1000));
+      return {
+        ...state,
+        tasks: state.tasks.map((t) =>
+          t.id === a.id
+            ? {
+                ...t,
+                trackedSec: t.trackedSec + dur,
+                entries: [...t.entries, { id: uid(), start: a.start, end: a.end }],
+              }
+            : t
+        ),
+      };
+    }
+    case "track/updateEntry": {
+      return {
+        ...state,
+        tasks: state.tasks.map((t) => {
+          if (t.id !== a.id) return t;
+          const old = t.entries.find((e) => e.id === a.entryId);
+          if (!old) return t;
+          const oldDur = old.end ? Math.max(1, Math.round((old.end - old.start) / 1000)) : 0;
+          const newDur = Math.max(1, Math.round((a.end - a.start) / 1000));
+          return {
+            ...t,
+            trackedSec: Math.max(0, t.trackedSec + newDur - oldDur),
+            entries: t.entries.map((e) =>
+              e.id === a.entryId ? { ...e, start: a.start, end: a.end } : e
+            ),
+          };
+        }),
+      };
+    }
+    case "track/deleteEntry": {
+      return {
+        ...state,
+        tasks: state.tasks.map((t) => {
+          if (t.id !== a.id) return t;
+          const old = t.entries.find((e) => e.id === a.entryId);
+          if (!old) return t;
+          const dur = old.end ? Math.max(1, Math.round((old.end - old.start) / 1000)) : 0;
+          return {
+            ...t,
+            trackedSec: Math.max(0, t.trackedSec - dur),
+            entries: t.entries.filter((e) => e.id !== a.entryId),
+          };
+        }),
+      };
+    }
+    case "track/setTotal": {
+      return {
+        ...state,
+        tasks: state.tasks.map((t) =>
+          t.id === a.id ? { ...t, trackedSec: Math.max(0, Math.round(a.seconds)) } : t
+        ),
+      };
+    }
     case "project/add":
       return { ...state, projects: [...state.projects, a.project] };
     case "project/delete":
@@ -323,7 +404,7 @@ function reducer(state: AppState, a: Action): AppState {
 const UNDOABLE = new Set<Action["type"]>([
   "task/add", "task/update", "task/toggle", "task/status", "task/delete", "task/restore", "task/purge", "task/archive", "task/reorder",
   "project/add", "project/update", "project/delete", "tag/rename", "tasks/move", "tasks/patch", "tasks/done",
-  "import", "clear", "demo/load", "demo/remove", "data/restore",
+  "import", "clear", "demo/load", "demo/remove", "data/restore",  "track/addEntry", "track/updateEntry", "track/deleteEntry", "track/setTotal",
 ]);
 
 function rootReducer(state: AppState, a: Action): AppState {
@@ -495,7 +576,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const navigate = (s: Section) => dispatch({ type: "ui", patch: { section: s, search: "", sidebarOpen: false, paletteOpen: false } });
     const setView = (v: ViewMode) => dispatch({ type: "ui", patch: { view: v } });
 
-    const runCommand = (cmd: VoiceCommand) => {
+     const runCommand = (cmd: VoiceAction) => {
       switch (cmd.type) {
         case "show":
           navigate({ kind: cmd.target });
@@ -534,6 +615,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           dispatch({ type: "track/stopAll" });
           toast("Таймер и трекинг остановлены", "warn");
           break;
+        case "project": {
+          const name = cmd.name.toLowerCase();
+          const pr = ref.current.projects.find((p) => p.name.toLowerCase() === name);
+          if (pr) {
+            navigate({ kind: "project", id: pr.id });
+            toast("Открыто: " + pr.name, "info");
+          } else {
+            toast("Проект не найден: " + cmd.name, "warn");
+          }
+          break;
+        }
+        case "complete_current": {
+          const id = ref.current.pomo.taskId ?? ref.current.selectedTaskId;
+          const t = id ? ref.current.tasks.find((x) => x.id === id) : null;
+          if (t && t.status !== "done" && !t.deletedAt && !t.archived) {
+            setStatus(t.id, "done");
+            toast("Задача завершена: " + t.title, "ok");
+          } else {
+            toast("Нет текущей задачи для завершения", "info");
+          }
+          break;
+        }      
         case "repeat": {
           const last = ref.current.lastVoiceText;
           if (last) handleVoiceText(last);
@@ -543,11 +646,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const handleVoiceText = (text: string): { kind: "command" | "task"; label: string } => {
+     const handleVoiceText = (text: string): { kind: "command" | "task"; label: string } => {
       dispatch({ type: "ui", patch: { lastVoiceText: text } });
-      const cmd = parseCommand(text);
+      const cmd = parseVoiceCommand(text) ?? parseCommand(text);
       if (cmd) { runCommand(cmd); return { kind: "command", label: text }; }
-      const parsed = parseTask(text);
+      const m = text.match(/^(?:добавь|создай|новая)\s+задачу[:\s]+(.*)/i);
+      const taskText = m && m[1].trim() ? m[1].trim() : text;
+      const parsed = parseTask(taskText);
       const t = addParsed(parsed);
       toast(`Создано: ${t.title}`, "ok");
       return { kind: "task", label: t.title };
@@ -632,6 +737,40 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const h = setInterval(() => dispatch({ type: "pomo", op: "tick" }), 500);
     return () => clearInterval(h);
   }, [state.pomo.running]);
+
+    // Защита от простоя: если 5 минут нет активности — предложить вычесть время
+  useEffect(() => {
+    let lastActivity = Date.now();
+    let idleHandled = false;
+    const onActivity = () => {
+      lastActivity = Date.now();
+      idleHandled = false;
+    };
+    const events = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"];
+    events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+
+    const timer = setInterval(() => {
+      const hasOpen = ref.current.tasks.some(
+        (t) => !t.deletedAt && !t.archived && t.entries.some((e) => !e.end)
+      );
+      if (!hasOpen) {
+        idleHandled = false;
+        return;
+      }
+      if (!idleHandled && Date.now() - lastActivity > 5 * 60_000) {
+        idleHandled = true;
+        if (window.confirm("Вы неактивны 5 минут. Вычесть простой из таймера?")) {
+          dispatch({ type: "track/closeAt", at: lastActivity });
+          api.toast("Простой вычтен из таймера", "ok");
+        }
+      }
+    }, 30_000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, onActivity));
+      clearInterval(timer);
+    };
+  }, [api]);
 
   // Звук завершения фазы
   const sessCount = state.sessions.length;
