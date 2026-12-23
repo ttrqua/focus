@@ -18,6 +18,7 @@ import TimelineView from "./views/TimelineView";
 import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
+import { checkForUpdates } from "./desktop";
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
@@ -32,6 +33,12 @@ function Shell() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const taskSection = isTaskSection(state.section.kind);
   const sectionKey = JSON.stringify(state.section);
+  
+   useEffect(() => {
+    if (isDesktop) {
+      void checkForUpdates();
+    }
+  }, []);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

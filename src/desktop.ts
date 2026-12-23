@@ -1,6 +1,8 @@
 /* Мост к Tauri. В браузере isDesktop=false и ничего из этого не вызывается. */
 import type { AppState } from "./types";
 import { fmtTime } from "./utils/date";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 
 type Invoke = <T = void>(cmd: string, args?: unknown, options?: { headers: Record<string, string> }) => Promise<T>;
 const tauri = (): { core: { invoke: Invoke } } | undefined =>
@@ -79,5 +81,24 @@ export class WhisperRecognizer {
     };
     this.recorder.start();
     this.timer = window.setTimeout(() => this.stop(), 30_000);
+  }
+}
+
+export async function checkForUpdates(): Promise<void> {
+  if (!isDesktop) return;
+
+  try {
+    const update = await check();
+    if (!update) return;
+
+    const yes = window.confirm(
+      `Доступна версия ${update.version}.\n\n${update.body ?? ""}\n\nОбновить сейчас?`
+    );
+    if (!yes) return;
+
+    await update.downloadAndInstall();
+    await relaunch();
+  } catch (e) {
+    console.error("Ошибка проверки обновлений:", e);
   }
 }
