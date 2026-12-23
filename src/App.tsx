@@ -35,10 +35,15 @@ function Shell() {
   const sectionKey = JSON.stringify(state.section);
   
    useEffect(() => {
-    if (isDesktop) {
-      void checkForUpdates();
-    }
-  }, []);
+  if (!isDesktop) return;
+  void checkForUpdates();
+
+  const timer = setInterval(() => {
+    void checkForUpdates();
+  }, 4 * 60 * 60 * 1000); // каждые 4 часа
+
+  return () => clearInterval(timer);
+}, []);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {

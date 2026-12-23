@@ -1,10 +1,10 @@
 import { storage } from "../utils/storage";
 import { useRef, useState } from "react";
-import { Palette, Timer, Mic, Bell, Database, Download, Upload, DatabaseBackup, Trash2, HardDrive, Check } from "lucide-react";
+import { Palette, Timer, Mic, Bell, Database, Download, Upload, DatabaseBackup, Trash2, HardDrive, Check, RefreshCw } from "lucide-react";
 import { useStore } from "../store";
 import { ACCENTS } from "../types";
 import DesktopCard from "../components/DesktopCard";
-import { isDesktop, invoke } from "../desktop";
+import { isDesktop, invoke, checkForUpdates } from "../desktop";
 import { Toggle } from "../components/ui";
 import { download, toJSON, toCSV, toMarkdown, importNative, importTodoist, importTrello, importNotionCSV } from "../utils/io";
 import { relTime } from "../utils/date";
@@ -220,6 +220,20 @@ export default function SettingsView() {
           <button className="btn btn-outline" onClick={() => pickImport("notion")}><Upload size={13} />Notion CSV</button>
         </div>
       </Card>
+
+      {isDesktop && (
+        <Card icon={<RefreshCw size={16} />} title="Обновления" sub="новая версия ставится поверх, данные сохраняются">
+          <Row
+            label="Проверить обновления"
+            sub="Приложение также проверяет обновления при запуске и по таймеру"
+            control={
+              <button className="btn btn-outline !h-8 !text-[13px]" onClick={() => void checkForUpdates()}>
+                <RefreshCw size={13} />Проверить
+              </button>
+            }
+          />
+        </Card>
+      )}
 
       <button className="btn btn-ghost xl:col-span-2" onClick={() => api.navigate({ kind: "architecture" })}>Для разработчика: архитектура версии на Rust</button>
 

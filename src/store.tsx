@@ -53,6 +53,19 @@ type Action =
 
 const resetSubtasks = (subs: Subtask[]): Subtask[] => subs.map((s) => ({ ...s, id: uid(), done: false, children: resetSubtasks(s.children) }));
 
+/** Закрывает все открытые интервалы трекинга и добавляет их время в trackedSec. */
+function closeTrackers(t: Task, now = Date.now()): Task {
+  let added = 0;
+  let changed = false;
+  const entries = t.entries.map((e) => {
+    if (e.end) return e;
+    changed = true;
+    added += Math.max(1, Math.round((now - e.start) / 1000));
+    return { ...e, end: now };
+  });
+  return changed ? { ...t, trackedSec: t.trackedSec + added, entries } : t;
+}
+
 function pushToast(state: AppState, text: string, tone: Toast["tone"] = "info", undo = false): AppState {
   const t: Toast = { id: uid(), text, tone, undo };
   return { ...state, toasts: [...state.toasts.slice(-3), t] };
@@ -96,23 +109,32 @@ function reducer(state: AppState, a: Action): AppState {
     case "task/add":
       return { ...state, tasks: [a.task, ...state.tasks] };
     case "task/update":
-      return { ...state, tasks: state.tasks.map((t) => (t.id === a.id ? { ...t, ...a.patch } : t)) };
+      return {
+        ...state,
+        tasks: state.tasks.map((t) => {
+          if (t.id !== a.id) return t;
+          let nextT: Task = { ...t, ...a.patch };
+          if (a.patch.status === "done" || a.patch.archived || a.patch.deletedAt) nextT = closeTrackers(nextT);
+          return nextT;
+        }),
+      };
     case "task/toggle": {
       const task = state.tasks.find((t) => t.id === a.id);
       if (!task) return state;
       const toDone = task.status !== "done";
+      const now = Date.now();
       let next: AppState = {
         ...state,
         tasks: state.tasks.map((t) =>
           t.id === a.id
-            ? { ...t, status: toDone ? "done" : "todo", completedAt: toDone ? Date.now() : null, entries: t.entries.map((e) => (e.end ? e : { ...e, end: Date.now() })) }
+            ? closeTrackers({ ...t, status: toDone ? "done" : "todo", completedAt: toDone ? now : null }, now)
             : t
         ),
       };
       if (toDone && task.recurrence && task.due) {
         const nd = nextOccurrence(task.due, task.recurrence);
         const clone: Task = {
-          ...task, id: uid(), status: "todo", completedAt: null, createdAt: Date.now(),
+          ...task, id: uid(), status: "todo", completedAt: null, createdAt: now,
           due: nd, order: task.order - 0.5, trackedSec: 0, entries: [],
           subtasks: resetSubtasks(task.subtasks),
         };
@@ -121,23 +143,31 @@ function reducer(state: AppState, a: Action): AppState {
       }
       return next;
     }
-    case "task/status":
+    case "task/status": {
+      const now = Date.now();
       return {
         ...state,
-        tasks: state.tasks.map((t) =>
-          t.id === a.id ? { ...t, status: a.status, completedAt: a.status === "done" ? t.completedAt ?? Date.now() : null } : t
-        ),
+        tasks: state.tasks.map((t) => {
+          if (t.id !== a.id) return t;
+          let nextT: Task = { ...t, status: a.status, completedAt: a.status === "done" ? t.completedAt ?? now : null };
+          if (a.status === "done") nextT = closeTrackers(nextT, now);
+          return nextT;
+        }),
       };
+    }
     case "task/delete": {
-      const next = { ...state, tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? { ...t, deletedAt: Date.now() } : t)), lastDeleted: a.ids, selectedTaskId: a.ids.includes(state.selectedTaskId ?? "") ? null : state.selectedTaskId };
+      const now = Date.now();
+      const next = { ...state, tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? closeTrackers({ ...t, deletedAt: now }, now) : t)), lastDeleted: a.ids, selectedTaskId: a.ids.includes(state.selectedTaskId ?? "") ? null : state.selectedTaskId };
       return pushToast(next, a.ids.length === 1 ? "Задача удалена" : `Удалено задач: ${a.ids.length}`, "danger", true);
     }
     case "task/restore":
       return pushToast({ ...state, tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? { ...t, deletedAt: null } : t)), lastDeleted: [] }, "Восстановлено", "ok");
     case "task/purge":
       return pushToast({ ...state, tasks: state.tasks.filter((t) => !t.deletedAt) }, "Корзина очищена", "warn");
-    case "task/archive":
-      return pushToast({ ...state, tasks: state.tasks.map((t) => (t.id === a.id ? { ...t, archived: a.archived } : t)), selectedTaskId: a.archived ? null : state.selectedTaskId }, a.archived ? "Задача в архиве" : "Возвращено из архива", "info");
+    case "task/archive": {
+      const now = Date.now();
+      return pushToast({ ...state, tasks: state.tasks.map((t) => (t.id === a.id ? (a.archived ? closeTrackers({ ...t, archived: true }, now) : { ...t, archived: false }) : t)), selectedTaskId: a.archived ? null : state.selectedTaskId }, a.archived ? "Задача в архиве" : "Возвращено из архива", "info");
+    }
     case "task/reorder": {
       const sorted = state.tasks.filter((t) => !t.deletedAt && !t.archived).sort((x, y) => x.order - y.order);
       const from = sorted.findIndex((t) => t.id === a.dragId);
@@ -254,8 +284,19 @@ function reducer(state: AppState, a: Action): AppState {
         return { ...t, due: atTime(day, old?.getHours() ?? 18, old?.getMinutes() ?? 0) };
       }) }, `Перенесено ${a.days === 0 ? "на сегодня" : a.days === 1 ? "на завтра" : "на неделю вперёд"}`, "ok");
     }
-    case "tasks/patch":
-      return { ...state, selection: [], tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? { ...t, ...a.patch } : t)) };
+    case "tasks/patch": {
+      const now = Date.now();
+      return {
+        ...state,
+        selection: [],
+        tasks: state.tasks.map((t) => {
+          if (!a.ids.includes(t.id)) return t;
+          let nextT: Task = { ...t, ...a.patch };
+          if (a.patch.status === "done" || a.patch.archived || a.patch.deletedAt) nextT = closeTrackers(nextT, now);
+          return nextT;
+        }),
+      };
+    }
     case "tasks/done": {
       // через task/toggle, чтобы повторяющиеся задачи создали следующее вхождение
       const next = a.ids.reduce((acc, id) => (acc.tasks.find((t) => t.id === id)?.status !== "done" ? reducer(acc, { type: "task/toggle", id }) : acc), state);
@@ -669,7 +710,7 @@ export function selectTasks(state: AppState): Task[] {
       list = list.filter((t) => (t.due !== null && t.due < todayMs + 86_400_000) || (t.status === "done" && t.completedAt && t.completedAt >= todayMs));
       break;
     case "upcoming":
-      list = list.filter((t) => t.due !== null && t.due >= todayMs + 86_400_000);
+      list = list.filter((t) => t.due !== null && t.due >= todayMs);
       break;
     case "project":
       list = list.filter((t) => t.projectId === section.id);

@@ -1,11 +1,12 @@
-//! Офлайн-распознавание: WAV из памяти подаётся в stdin whisper-cli.
-use std::io::Write;
+//! Офлайн-распознавание: WAV сохраняется во временный файл и передаётся в whisper-cli.
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager};
 
 const MAX_BYTES: usize = 16_000 * 2 * 60; // минута звука 16 кГц, 16 бит
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn engine_dir(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().resource_dir().ok()?.join("whisper");
@@ -32,25 +33,64 @@ fn wav(pcm: &[u8]) -> Vec<u8> {
 }
 
 fn run(dir: PathBuf, lang: &str, audio: Vec<u8>) -> Result<String, String> {
+    let name = format!(
+        "fokus_voice_{}_{}.wav",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let file_path = dir.join(&name);
+    std::fs::write(&file_path, &audio).map_err(|e| e.to_string())?;
+
     let mut command = Command::new(dir.join("whisper-cli.exe"));
     command
-        .current_dir(&dir) // модель по относительному пути: без проблем с кириллицей в имени пользователя
-        .args(["-m", "ggml-base.bin", "-l", lang, "-nt", "-np", "-f", "-"])
-        .stdin(Stdio::piped())
+        .current_dir(&dir)
+        .args(["-m", "ggml-base.bin", "-l", lang, "-nt", "-np", "-f", &name])
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&audio).map_err(|e| e.to_string())?;
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("whisper завершился с ошибкой: {}", output.status));
+
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file_path);
+            return Err(e.to_string());
+        }
+    };
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() > TIMEOUT {
+                    let _ = child.kill();
+                    let _ = std::fs::remove_file(&file_path);
+                    return Err("Распознавание заняло слишком много времени".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&file_path);
+                return Err(e.to_string());
+            }
+        }
+    };
+
+    let output = child.wait_with_output().map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&file_path);
+    let output = output?;
+
+    if !status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("whisper завершился с ошибкой: {} ({})", status, err.trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" "))
 }

@@ -14,7 +14,7 @@ fn safe_name(name: &str) -> Result<&str, String> {
 fn write_atomic(dir: PathBuf, name: &str, data: &str) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = dir.join(safe_name(name)?);
-    let temp = dir.join(format!("{name}.tmp"));
+    let temp = target.with_extension("tmp");
     std::fs::write(&temp, data).map_err(|e| e.to_string())?;
     std::fs::rename(&temp, &target).map_err(|e| e.to_string())?;
     Ok(target.display().to_string())

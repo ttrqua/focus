@@ -49,7 +49,7 @@ pub fn spawn(app: AppHandle) {
             };
             let mut changed = false;
             for r in due {
-                if fired.insert(format!("{}@{}", r.id, r.at)) {
+                if fired.insert(r.id.clone()) {
                     crate::notify(&app, &r.title, &r.body);
                     changed = true;
                 }
