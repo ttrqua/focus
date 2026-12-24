@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { isDesktop, syncReminders } from "./desktop";
+import { useEffect, useRef, useState } from "react";
+import { isDesktop, syncReminders, checkForUpdates } from "./desktop";
 import { StoreProvider, useStore } from "./store";
 import Sidebar from "./components/Sidebar";
 import TopBar, { isTaskSection } from "./components/TopBar";
@@ -18,8 +18,9 @@ import TimelineView from "./views/TimelineView";
 import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
-import { checkForUpdates } from "./desktop";
 import { WakeWordListener } from "./wakeWord";
+
+type WakeState = "idle" | "hearing" | "recognizing" | "command" | "disabled";
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
@@ -34,17 +35,18 @@ function Shell() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const taskSection = isTaskSection(state.section.kind);
   const sectionKey = JSON.stringify(state.section);
-  
-   useEffect(() => {
-  if (!isDesktop) return;
-  void checkForUpdates();
+  const [wakeState, setWakeState] = useState<WakeState>("idle");
 
-  const timer = setInterval(() => {
+  useEffect(() => {
+    if (!isDesktop) return;
     void checkForUpdates();
-  }, 4 * 60 * 60 * 1000); // каждые 4 часа
 
-  return () => clearInterval(timer);
-}, []);
+    const timer = setInterval(() => {
+      void checkForUpdates();
+    }, 4 * 60 * 60 * 1000); // каждые 4 часа
+
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -84,35 +86,56 @@ function Shell() {
 
   // глобальная клавиша и пункт меню в трее
   useEffect(() => {
-    const quick = () => dispatch({ type: "ui", patch: { paletteOpen: false, voiceOpen: false, focusMode: false, editor: null, selectedTaskId: "new" } });
+    const quick = () =>
+      dispatch({
+        type: "ui",
+        patch: { paletteOpen: false, voiceOpen: false, focusMode: false, editor: null, selectedTaskId: "new" },
+      });
     window.addEventListener("fokus:quick", quick);
     return () => window.removeEventListener("fokus:quick", quick);
   }, [dispatch]);
 
   const wakeRef = useRef<WakeWordListener | null>(null);
 
-useEffect(() => {
-  if (!isDesktop || !state.settings.handsFree || state.voiceOpen) {
-    wakeRef.current?.stop();
-    wakeRef.current = null;
-    return;
-  }
-  if (!wakeRef.current) {
-    wakeRef.current = new WakeWordListener({
-      lang: state.settings.whisperLang,
-      silenceMs: state.settings.wakeSilenceSec * 1000,
-      onStateChange: (st) => console.log("[wake] state:", st),
-      onCommand: (text) => { api.handleVoiceText(text); },
-      onActivation: () => { api.toast("Слушаю…", "info"); },
-      onError: (e) => { console.error("wake word:", e); },
-    });
-    void wakeRef.current.start();
-  }
-  return () => {
-    wakeRef.current?.stop();
-    wakeRef.current = null;
-  };
-}, [isDesktop, state.settings.handsFree, state.settings.whisperLang, state.settings.wakeSilenceSec, state.voiceOpen, api]);
+  useEffect(() => {
+    if (!isDesktop || !state.settings.handsFree || state.voiceOpen) {
+      wakeRef.current?.stop();
+      wakeRef.current = null;
+      setWakeState("disabled");
+      return;
+    }
+    if (!wakeRef.current) {
+      wakeRef.current = new WakeWordListener({
+        lang: state.settings.whisperLang,
+        silenceMs: state.settings.wakeSilenceSec * 1000,
+        onCommand: (text) => {
+          api.handleVoiceText(text);
+        },
+        onActivation: () => {
+          api.toast("Слушаю…", "info");
+        },
+        onStateChange: (st) => {
+          setWakeState(st);
+          console.log("[wake] state:", st);
+        },
+        onError: (e) => {
+          console.error("wake word:", e);
+        },
+      });
+      void wakeRef.current.start();
+    }
+    return () => {
+      wakeRef.current?.stop();
+      wakeRef.current = null;
+    };
+  }, [
+    isDesktop,
+    state.settings.handsFree,
+    state.settings.whisperLang,
+    state.settings.wakeSilenceSec,
+    state.voiceOpen,
+    api,
+  ]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
@@ -131,17 +154,34 @@ useEffect(() => {
           ref={scrollRef}
           className={`flex min-h-0 flex-1 flex-col px-4 pt-4 lg:px-7 ${fullHeight ? "overflow-hidden" : "overflow-y-auto"}`}
         >
-          {state.section.kind === "today" && view === "list" && <div className="flex-none"><Welcome /></div>}
-          {taskSection && state.section.kind !== "archive" && <div className="flex-none"><QuickAdd inputRef={quickRef} /></div>}
+          {state.section.kind === "today" && view === "list" && (
+            <div className="flex-none">
+              <Welcome />
+            </div>
+          )}
+          {taskSection && state.section.kind !== "archive" && (
+            <div className="flex-none">
+              <QuickAdd inputRef={quickRef} />
+            </div>
+          )}
           <div className={fullHeight ? "min-h-[380px] min-w-0 flex-1" : "flex-none"} key={sectionKey + state.view}>
             {taskSection ? (
-              view === "list" ? <ListView />
-              : view === "kanban" ? <KanbanView />
-              : view === "calendar" ? <CalendarView />
-              : <TimelineView />
-            ) : state.section.kind === "analytics" ? <AnalyticsView />
-            : state.section.kind === "settings" ? <SettingsView />
-            : <ArchitectureView />}
+              view === "list" ? (
+                <ListView />
+              ) : view === "kanban" ? (
+                <KanbanView />
+              ) : view === "calendar" ? (
+                <CalendarView />
+              ) : (
+                <TimelineView />
+              )
+            ) : state.section.kind === "analytics" ? (
+              <AnalyticsView />
+            ) : state.section.kind === "settings" ? (
+              <SettingsView />
+            ) : (
+              <ArchitectureView />
+            )}
           </div>
         </div>
       </main>
@@ -153,6 +193,41 @@ useEffect(() => {
       <BulkBar />
       <Editor />
       <Toasts />
+
+      {isDesktop &&
+        state.settings.handsFree &&
+        (wakeState === "hearing" || wakeState === "recognizing" || wakeState === "command") && (
+          <div
+            className="fixed bottom-4 right-4 z-[100] flex items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-semibold shadow-lg"
+            style={{ background: "var(--bg-2)", borderColor: "var(--line)", color: "var(--text)" }}
+          >
+            <span className="relative flex h-2 w-2">
+              <span
+                className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75"
+                style={{
+                  background:
+                    wakeState === "hearing"
+                      ? "var(--danger)"
+                      : wakeState === "recognizing"
+                      ? "var(--accent)"
+                      : "var(--ok)",
+                }}
+              />
+              <span
+                className="relative inline-flex h-2 w-2 rounded-full"
+                style={{
+                  background:
+                    wakeState === "hearing"
+                      ? "var(--danger)"
+                      : wakeState === "recognizing"
+                      ? "var(--accent)"
+                      : "var(--ok)",
+                }}
+              />
+            </span>
+            {wakeState === "hearing" ? "Слышу…" : wakeState === "recognizing" ? "Распознаю…" : "Слушаю команду…"}
+          </div>
+        )}
     </div>
   );
 }
