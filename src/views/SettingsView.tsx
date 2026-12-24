@@ -8,6 +8,7 @@ import { isDesktop, invoke, checkForUpdates } from "../desktop";
 import { Toggle } from "../components/ui";
 import { download, toJSON, toCSV, toMarkdown, importNative, importTodoist, importTrello, importNotionCSV } from "../utils/io";
 import { relTime } from "../utils/date";
+import MicTest from "../components/MicTest";
 
 type ImportMode = "native" | "todoist" | "trello" | "notion";
 
