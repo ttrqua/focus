@@ -177,6 +177,10 @@ export default function SettingsView() {
             }
           />
         )}
+        <div className="mt-4">
+          <div className="label mb-1.5">Проверка микрофона</div>
+          <MicTest />
+        </div>
         <div className="mt-2 rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--bg-3)", color: "var(--muted)" }}>
           {isDesktop ? "Голос распознаётся на этом компьютере, без интернета." : "Голос распознаёт сам браузер. Для этого нужен интернет, а запись может передаваться на серверы Microsoft или Google. Ввод текстом работает без сети."}
         </div>

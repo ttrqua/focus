@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export default function MicTest() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState<string>("");
   const [level, setLevel] = useState(0);
+  const [monitoring, setMonitoring] = useState(false);
   const [recording, setRecording] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
 
@@ -13,17 +14,17 @@ export default function MicTest() {
   const recRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
 
-  // 1. Остановка мониторинга — объявлена ПЕРВОЙ
-  const stopMonitor = () => {
+  const stopMonitor = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     ctxRef.current?.close().catch(() => {});
     ctxRef.current = null;
     setLevel(0);
-  };
+    setMonitoring(false);
+  }, []);
 
-  // 2. Список микрофонов (сначала просим доступ, чтобы были видны названия)
+  // 1. Список микрофонов — один раз при монтировании
   useEffect(() => {
     (async () => {
       try {
@@ -32,15 +33,15 @@ export default function MicTest() {
         const list = await navigator.mediaDevices.enumerateDevices();
         const mics = list.filter((d) => d.kind === "audioinput");
         setDevices(mics);
-        if (mics[0] && !deviceId) setDeviceId(mics[0].deviceId);
+        if (mics[0]) setDeviceId(mics[0].deviceId);
       } catch (e) {
         console.error("mic access:", e);
       }
     })();
-  }, [deviceId]);
+  }, []);
 
-  // 3. Запуск мониторинга уровня
-  const startMonitor = async (id: string) => {
+  // 2. Запуск мониторинга уровня
+  const startMonitor = useCallback(async (id: string) => {
     try {
       stopMonitor();
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -65,14 +66,16 @@ export default function MicTest() {
         rafRef.current = requestAnimationFrame(loop);
       };
       loop();
+      setMonitoring(true);
     } catch (e) {
       console.error("startMonitor:", e);
       setLevel(0);
+      setMonitoring(false);
     }
-  };
+  }, [stopMonitor]);
 
-  // 4. Запись 5 секунд
-  const startRecording = () => {
+  // 3. Запись 5 секунд
+  const startRecording = useCallback(() => {
     if (!streamRef.current || recRef.current) return;
     if (audioUrl) URL.revokeObjectURL(audioUrl);
     setAudioUrl(null);
@@ -94,15 +97,19 @@ export default function MicTest() {
     window.setTimeout(() => {
       if (rec.state === "recording") rec.stop();
     }, 5000);
-  };
+  }, [audioUrl]);
 
-  // 5. Очистка при закрытии компонента
+  // 4. Остановка при размонтировании
+  useEffect(() => {
+    return () => stopMonitor();
+  }, [stopMonitor]);
+
+  // 5. Отзыв blob-URL при смене/размонтировании
   useEffect(() => {
     return () => {
-      stopMonitor();
       if (audioUrl) URL.revokeObjectURL(audioUrl);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [audioUrl]);
 
   return (
     <div className="space-y-3">
@@ -134,12 +141,12 @@ export default function MicTest() {
 
       <div className="flex flex-wrap gap-2">
         <button className="btn btn-outline" onClick={() => void startMonitor(deviceId)}>
-          Включить мониторинг
+          {monitoring ? "Перезапустить" : "Включить мониторинг"}
         </button>
         <button
           className="btn btn-accent"
           onClick={startRecording}
-          disabled={recording || !streamRef.current}
+          disabled={recording || !monitoring}
         >
           {recording ? "Запись…" : "Записать 5 сек"}
         </button>
