@@ -101,6 +101,7 @@ useEffect(() => {
     wakeRef.current = new WakeWordListener({
       lang: state.settings.whisperLang,
       silenceMs: state.settings.wakeSilenceSec * 1000,
+      onStateChange: (st) => console.log("[wake] state:", st),
       onCommand: (text) => { api.handleVoiceText(text); },
       onActivation: () => { api.toast("Слушаю…", "info"); },
       onError: (e) => { console.error("wake word:", e); },

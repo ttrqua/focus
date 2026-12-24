@@ -54,6 +54,7 @@ export class WakeWordListener {
       proc.connect(this.ctx.destination);
       this.proc = proc;
       this.running = true;
+      console.log("[wake] started");
       this.calibrating = true;
       this.calibration = [];
       this.opts.onStateChange?.("idle");
@@ -90,13 +91,14 @@ export class WakeWordListener {
       if (this.calibration.length >= 12) {
         const sorted = [...this.calibration].sort((a, b) => a - b);
         const median = sorted[Math.floor(sorted.length / 2)];
-        this.noiseFloor = Math.max(0.005, Math.min(0.03, median * 2.5 + 0.005));
+        this.noiseFloor = Math.max(0.003, Math.min(0.012, median * 2 + 0.003));
         this.calibrating = false;
       }
       return;
     }
-
-    const speaking = level > this.noiseFloor * 2.2;
+    
+    console.log("[wake] level", level.toFixed(4), "floor", this.noiseFloor.toFixed(4), "phase", this.phase);
+    const speaking = level > this.noiseFloor * 1.5 + 0.002;
 
     if (this.phase === "idle") {
       if (speaking) {
@@ -150,6 +152,7 @@ export class WakeWordListener {
         headers: { lang: this.opts.lang },
       })) || "";
       const clean = text.trim();
+      console.log("[wake] whisper:", JSON.stringify(clean), "phaseBefore:", phaseBefore, "match:", hasWakeWord(clean));
       if (phaseBefore === "hearing") {
         if (hasWakeWord(clean)) {
           const rest = stripWakeWord(clean);
