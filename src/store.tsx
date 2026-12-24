@@ -1,6 +1,6 @@
 import { storage, storageAvailable } from "./utils/storage";
 import React, { createContext, useContext, useEffect, useMemo, useReducer, useRef } from "react";
-import type { AppState, BackupMeta, FocusSession, PomoState, Priority, Project, Section, Settings, Status, Subtask, Task, Toast, ViewMode } from "./types";
+import type { AppState, BackupMeta, FocusSession, Note, PomoState, Priority, Project, Section, Settings, Status, Subtask, Task, Toast, ViewMode } from "./types";
 import { ACCENTS, uid } from "./types";
 import { buildSeed, DEFAULT_SETTINGS, SEED_PROJECTS } from "./seed";
 import { download as saveFile } from "./utils/io";
@@ -10,7 +10,7 @@ import { dayKey, atTime, addDays } from "./utils/date";
 import { nextOccurrence, fmtDate, fmtTime } from "./utils/date";
 import { buildDaily, achStats, ACHIEVEMENTS } from "./utils/analytics";
 import { setSoundEnabled, playDone, playChime, playClick } from "./utils/sound";
-import type { ParsedTask, VoiceCommand } from "./parser";
+import type { ParsedTask } from "./parser";
 import { parseCommand, parseTask } from "./parser";
 import { parseVoiceCommand } from "./voiceCommands";
 import type { VoiceAction } from "./voiceCommands";
@@ -37,6 +37,9 @@ type Action =
   | { type: "track/setTotal"; id: string; seconds: number }
   | { type: "project/add"; project: Project }
   | { type: "project/delete"; id: string }
+  | { type: "note/add"; note: Note }
+  | { type: "note/update"; id: string; patch: Partial<Note> }
+  | { type: "note/delete"; id: string }
   | { type: "ui"; patch: Partial<AppState> }
   | { type: "settings"; patch: Partial<Settings> }
   | { type: "pomo"; op: "start" | "pause" | "reset" | "skip" | "tick" }
@@ -49,7 +52,7 @@ type Action =
   | { type: "clear" }
   | { type: "demo/load" }
   | { type: "demo/remove" }
-  | { type: "data/restore"; tasks: Task[]; projects: Project[]; sessions?: FocusSession[] }
+  | { type: "data/restore"; tasks: Task[]; projects: Project[]; sessions?: FocusSession[]; notes?: Note[] }
   | { type: "tasks/move"; ids: string[]; days: number }
   | { type: "tasks/patch"; ids: string[]; patch: Partial<Task> }
   | { type: "tasks/done"; ids: string[] }
@@ -60,7 +63,6 @@ type Action =
 
 const resetSubtasks = (subs: Subtask[]): Subtask[] => subs.map((s) => ({ ...s, id: uid(), done: false, children: resetSubtasks(s.children) }));
 
-/** Закрывает все открытые интервалы трекинга и добавляет их время в trackedSec. */
 function closeTrackers(t: Task, now = Date.now()): Task {
   let added = 0;
   let changed = false;
@@ -212,7 +214,7 @@ function reducer(state: AppState, a: Action): AppState {
         }),
       };
     }
-    case "track/closeAt": {
+    case "track/closeAt":
       return {
         ...state,
         tasks: state.tasks.map((t) => {
@@ -227,23 +229,18 @@ function reducer(state: AppState, a: Action): AppState {
           };
         }),
       };
-    }
-        case "track/addEntry": {
+    case "track/addEntry": {
       const dur = Math.max(1, Math.round((a.end - a.start) / 1000));
       return {
         ...state,
         tasks: state.tasks.map((t) =>
           t.id === a.id
-            ? {
-                ...t,
-                trackedSec: t.trackedSec + dur,
-                entries: [...t.entries, { id: uid(), start: a.start, end: a.end }],
-              }
+            ? { ...t, trackedSec: t.trackedSec + dur, entries: [...t.entries, { id: uid(), start: a.start, end: a.end }] }
             : t
         ),
       };
     }
-    case "track/updateEntry": {
+    case "track/updateEntry":
       return {
         ...state,
         tasks: state.tasks.map((t) => {
@@ -255,14 +252,11 @@ function reducer(state: AppState, a: Action): AppState {
           return {
             ...t,
             trackedSec: Math.max(0, t.trackedSec + newDur - oldDur),
-            entries: t.entries.map((e) =>
-              e.id === a.entryId ? { ...e, start: a.start, end: a.end } : e
-            ),
+            entries: t.entries.map((e) => (e.id === a.entryId ? { ...e, start: a.start, end: a.end } : e)),
           };
         }),
       };
-    }
-    case "track/deleteEntry": {
+    case "track/deleteEntry":
       return {
         ...state,
         tasks: state.tasks.map((t) => {
@@ -277,15 +271,11 @@ function reducer(state: AppState, a: Action): AppState {
           };
         }),
       };
-    }
-    case "track/setTotal": {
+    case "track/setTotal":
       return {
         ...state,
-        tasks: state.tasks.map((t) =>
-          t.id === a.id ? { ...t, trackedSec: Math.max(0, Math.round(a.seconds)) } : t
-        ),
+        tasks: state.tasks.map((t) => (t.id === a.id ? { ...t, trackedSec: Math.max(0, Math.round(a.seconds)) } : t)),
       };
-    }
     case "project/add":
       return { ...state, projects: [...state.projects, a.project] };
     case "project/delete":
@@ -295,6 +285,15 @@ function reducer(state: AppState, a: Action): AppState {
         tasks: state.tasks.map((t) => (t.projectId === a.id ? { ...t, projectId: null } : t)),
         section: state.section.kind === "project" && state.section.id === a.id ? { kind: "all" } : state.section,
       }, "Проект удалён, задачи перенесены во «Все»", "warn");
+    case "note/add":
+      return { ...state, notes: [a.note, ...state.notes] };
+    case "note/update":
+      return {
+        ...state,
+        notes: state.notes.map((n) => (n.id === a.id ? { ...n, ...a.patch, updatedAt: Date.now() } : n)),
+      };
+    case "note/delete":
+      return { ...state, notes: state.notes.filter((n) => n.id !== a.id) };
     case "ui":
       return { ...state, ...a.patch };
     case "settings": {
@@ -356,7 +355,7 @@ function reducer(state: AppState, a: Action): AppState {
     case "demo/remove":
       return pushToast({ ...state, tasks: state.tasks.filter((t) => !t.demo), sessions: state.sessions.filter((x) => !x.demo), unlocked: {}, selectedTaskId: null }, "Примеры убраны, ваши задачи остались", "ok");
     case "data/restore":
-      return pushToast({ ...state, tasks: a.tasks, projects: a.projects, sessions: a.sessions ?? state.sessions, selection: [], selectedTaskId: null, section: { kind: "all" } }, "Копия восстановлена. Ctrl+Z — вернуть как было", "ok");
+      return pushToast({ ...state, tasks: a.tasks, projects: a.projects, sessions: a.sessions ?? state.sessions, notes: a.notes ?? state.notes, selection: [], selectedTaskId: null, section: { kind: "all" } }, "Копия восстановлена. Ctrl+Z — вернуть как было", "ok");
     case "tasks/move": {
       const day = addDays(Date.now(), a.days);
       return pushToast({ ...state, selection: [], tasks: state.tasks.map((t) => {
@@ -379,7 +378,6 @@ function reducer(state: AppState, a: Action): AppState {
       };
     }
     case "tasks/done": {
-      // через task/toggle, чтобы повторяющиеся задачи создали следующее вхождение
       const next = a.ids.reduce((acc, id) => (acc.tasks.find((t) => t.id === id)?.status !== "done" ? reducer(acc, { type: "task/toggle", id }) : acc), state);
       return { ...next, selection: [] };
     }
@@ -404,7 +402,9 @@ function reducer(state: AppState, a: Action): AppState {
 const UNDOABLE = new Set<Action["type"]>([
   "task/add", "task/update", "task/toggle", "task/status", "task/delete", "task/restore", "task/purge", "task/archive", "task/reorder",
   "project/add", "project/update", "project/delete", "tag/rename", "tasks/move", "tasks/patch", "tasks/done",
-  "import", "clear", "demo/load", "demo/remove", "data/restore",  "track/addEntry", "track/updateEntry", "track/deleteEntry", "track/setTotal",
+  "note/add", "note/update", "note/delete",
+  "import", "clear", "demo/load", "demo/remove", "data/restore",
+  "track/addEntry", "track/updateEntry", "track/deleteEntry", "track/setTotal",
 ]);
 
 function rootReducer(state: AppState, a: Action): AppState {
@@ -417,7 +417,7 @@ function rootReducer(state: AppState, a: Action): AppState {
 
 function freshState(): AppState {
   return {
-    tasks: [], projects: [], sessions: [], backups: [], unlocked: {},
+    tasks: [], projects: [], notes: [], sessions: [], backups: [], unlocked: {},
     settings: DEFAULT_SETTINGS,
     pomo: { phase: "focus", running: false, endsAt: null, remaining: DEFAULT_SETTINGS.focusMin * 60, taskId: null, cycle: 0 },
     focusMode: false,
@@ -430,7 +430,6 @@ function freshState(): AppState {
 
 const POMO_KEY = "fokus-pomo";
 
-/** Таймер переживает перезапуск; истёкшая за это время сессия засчитывается один раз. */
 function restorePomo(state: AppState): AppState {
   try {
     const p = JSON.parse(storage.getItem(POMO_KEY) || "null") as PomoState | null;
@@ -450,7 +449,6 @@ function restorePomo(state: AppState): AppState {
 function loadState(): AppState {
   const base = freshState();
   const current = storage.getItem(LS_KEY);
-  // данные прошлой версии переносим, но оформление берём новое
   const raw = current ?? storage.getItem("fokus-state-v1");
   if (raw) {
     try {
@@ -459,6 +457,7 @@ function loadState(): AppState {
         return restorePomo({
           ...base,
           tasks: saved.tasks, projects: saved.projects,
+          notes: Array.isArray(saved.notes) ? saved.notes : [],
           sessions: saved.sessions ?? [], backups: saved.backups ?? [], unlocked: saved.unlocked ?? {},
           settings: { ...DEFAULT_SETTINGS, ...(saved.settings ?? {}), ...(current ? {} : { theme: "light" as const, accent: "blue" }) },
           view: saved.view ?? "list", sort: saved.sort ?? "smart",
@@ -466,7 +465,6 @@ function loadState(): AppState {
       }
       throw new Error("неизвестный формат");
     } catch {
-      // не теряем повреждённые данные: откладываем их под отдельным ключом
       try { storage.setItem("fokus-corrupt-" + Date.now(), raw); } catch { /* нет места */ }
       return pushToast({ ...base, projects: SEED_PROJECTS }, "Не удалось прочитать сохранённые задачи. Восстановите их из копии в настройках", "danger");
     }
@@ -476,8 +474,8 @@ function loadState(): AppState {
 
 function persist(state: AppState): boolean {
   try {
-    const { tasks, projects, sessions, backups, unlocked, settings, view, sort } = state;
-    storage.setItem(LS_KEY, JSON.stringify({ tasks, projects, sessions, backups, unlocked, settings, view, sort }));
+    const { tasks, projects, notes, sessions, backups, unlocked, settings, view, sort } = state;
+    storage.setItem(LS_KEY, JSON.stringify({ tasks, projects, notes, sessions, backups, unlocked, settings, view, sort }));
     storage.setItem(POMO_KEY, JSON.stringify(state.pomo));
     return storageAvailable();
   } catch {
@@ -486,17 +484,19 @@ function persist(state: AppState): boolean {
 }
 
 const backupData = (s: AppState): string =>
-  JSON.stringify({ app: "fokus", version: 1, at: Date.now(), tasks: s.tasks, projects: s.projects, sessions: s.sessions, settings: s.settings });
+  JSON.stringify({ app: "fokus", version: 1, at: Date.now(), tasks: s.tasks, projects: s.projects, sessions: s.sessions, settings: s.settings, notes: s.notes });
 
 export interface Api {
   toast: (text: string, tone?: Toast["tone"], undo?: boolean) => void;
   addTask: (input: Partial<Task> & { title: string }) => Task;
   addParsed: (p: ParsedTask) => Task;
+  addNote: (input: Partial<Note> & { content: string; title?: string }) => Note;
   toggleTask: (id: string) => void;
   setStatus: (id: string, s: Status) => void;
   deleteTasks: (ids: string[]) => void;
-  runCommand: (cmd: VoiceCommand) => void;
+  runCommand: (cmd: VoiceAction) => void;
   handleVoiceText: (text: string) => { kind: "command" | "task"; label: string };
+  handleVoiceCommand: (text: string) => void;
   navigate: (s: Section) => void;
   setView: (v: ViewMode) => void;
   createBackup: (auto: boolean, download?: boolean) => void;
@@ -541,16 +541,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
       const sec = ref.current.section;
-      // В «Сегодня» задача без даты получает сегодняшний дедлайн (как в Todoist)
       const today = new Date(); today.setHours(18, 0, 0, 0);
       const due = p.due ?? (sec.kind === "today" ? today.getTime() : null);
-      const task = addTask({
+      return addTask({
         title: p.title || "Новая задача", due, hasTime: p.due ? p.hasTime : false, priority: p.priority,
         tags: p.tags, projectId: projectId ?? (sec.kind === "project" ? sec.id : null),
         recurrence: p.recurrence, estimateMin: p.estimateMin,
         reminderMin: p.due && p.hasTime ? 0 : null,
       });
-      return task;
+    };
+
+    const addNote = (input: Partial<Note> & { content: string; title?: string }): Note => {
+      const now = Date.now();
+      const content = input.content ?? "";
+      const firstLine = content.split("\n")[0].trim();
+      const note: Note = {
+        id: uid(),
+        title: input.title ?? (firstLine.slice(0, 60) || "Заметка"),
+        content,
+        createdAt: now,
+        updatedAt: now,
+        projectId: input.projectId ?? (ref.current.section.kind === "project" ? ref.current.section.id : null),
+        tags: input.tags ?? [],
+      };
+      dispatch({ type: "note/add", note });
+      return note;
     };
 
     const toggleTask = (id: string) => {
@@ -576,7 +591,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const navigate = (s: Section) => dispatch({ type: "ui", patch: { section: s, search: "", sidebarOpen: false, paletteOpen: false } });
     const setView = (v: ViewMode) => dispatch({ type: "ui", patch: { view: v } });
 
-     const runCommand = (cmd: VoiceAction) => {
+    const runCommand = (cmd: VoiceAction) => {
       switch (cmd.type) {
         case "show":
           navigate({ kind: cmd.target });
@@ -636,7 +651,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             toast("Нет текущей задачи для завершения", "info");
           }
           break;
-        }      
+        }
+        case "note": {
+          addNote({ content: cmd.text });
+          toast("Заметка создана", "ok");
+          break;
+        }
         case "repeat": {
           const last = ref.current.lastVoiceText;
           if (last) handleVoiceText(last);
@@ -646,7 +666,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-     const handleVoiceText = (text: string): { kind: "command" | "task"; label: string } => {
+    const handleVoiceText = (text: string): { kind: "command" | "task"; label: string } => {
       dispatch({ type: "ui", patch: { lastVoiceText: text } });
       const cmd = parseVoiceCommand(text) ?? parseCommand(text);
       if (cmd) { runCommand(cmd); return { kind: "command", label: text }; }
@@ -656,6 +676,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const t = addParsed(parsed);
       toast(`Создано: ${t.title}`, "ok");
       return { kind: "task", label: t.title };
+    };
+
+    const handleVoiceCommand = (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+
+      const cmd = parseVoiceCommand(clean) ?? parseCommand(clean);
+      if (cmd) {
+        runCommand(cmd);
+        return;
+      }
+
+      const m = clean.match(/^(?:добавь|создай|новая)\s+задачу[:\s]+(.+)/i);
+      if (m && m[1].trim()) {
+        const parsed = parseTask(m[1].trim());
+        const t = addParsed(parsed);
+        toast(`Создано: ${t.title}`, "ok");
+        return;
+      }
+
+      toast(`Не понял команду: «${clean}»`, "warn");
     };
 
     const createBackup = (auto: boolean, download = false) => {
@@ -684,10 +725,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    return { folderAction, toast, addTask, addParsed, toggleTask, setStatus, deleteTasks, runCommand, handleVoiceText, navigate, setView, createBackup };
+    return {
+      folderAction, toast, addTask, addParsed, addNote,
+      toggleTask, setStatus, deleteTasks, runCommand,
+      handleVoiceText, handleVoiceCommand,
+      navigate, setView, createBackup,
+    };
   }, []);
 
-  // Сохранение: с задержкой и обязательно при закрытии окна
   const pausedRemaining = state.pomo.running ? 0 : state.pomo.remaining;
   useEffect(() => {
     const save = () => {
@@ -696,7 +741,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
     const h = setTimeout(save, 250);
     return () => clearTimeout(h);
-  }, [state.tasks, state.projects, state.sessions, state.backups, state.unlocked, state.settings, state.view, state.sort,
+  }, [state.tasks, state.projects, state.notes, state.sessions, state.backups, state.unlocked, state.settings, state.view, state.sort,
       state.pomo.phase, state.pomo.running, state.pomo.endsAt, state.pomo.taskId, state.pomo.cycle, pausedRemaining]);
 
   useEffect(() => {
@@ -705,7 +750,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("pagehide", flush);
   }, []);
 
-  // Копия в выбранную папку после каждого изменения (файл на каждый день)
   useEffect(() => { void loadFolder().then((folder) => dispatch({ type: "ui", patch: { folder } })); }, []);
   useEffect(() => {
     if (state.folder.status !== "ready" || state.tasks.length === 0) return;
@@ -720,9 +764,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }, 3000);
     return () => clearTimeout(h);
-  }, [state.tasks, state.projects, state.sessions, state.folder.status, api]);
+  }, [state.tasks, state.projects, state.notes, state.sessions, state.folder.status, api]);
 
-  // Тема + акцент + звук
   useEffect(() => {
     document.documentElement.dataset.theme = state.settings.theme;
     const acc = ACCENTS.find((a) => a.id === state.settings.accent) ?? ACCENTS[0];
@@ -731,32 +774,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSoundEnabled(state.settings.sound);
   }, [state.settings.theme, state.settings.accent, state.settings.sound]);
 
-  // Тик помодоро
   useEffect(() => {
     if (!state.pomo.running) return;
     const h = setInterval(() => dispatch({ type: "pomo", op: "tick" }), 500);
     return () => clearInterval(h);
   }, [state.pomo.running]);
 
-    // Защита от простоя: если 5 минут нет активности — предложить вычесть время
   useEffect(() => {
     let lastActivity = Date.now();
     let idleHandled = false;
-    const onActivity = () => {
-      lastActivity = Date.now();
-      idleHandled = false;
-    };
+    const onActivity = () => { lastActivity = Date.now(); idleHandled = false; };
     const events = ["mousemove", "mousedown", "keydown", "touchstart", "scroll"];
     events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
 
     const timer = setInterval(() => {
-      const hasOpen = ref.current.tasks.some(
-        (t) => !t.deletedAt && !t.archived && t.entries.some((e) => !e.end)
-      );
-      if (!hasOpen) {
-        idleHandled = false;
-        return;
-      }
+      const hasOpen = ref.current.tasks.some((t) => !t.deletedAt && !t.archived && t.entries.some((e) => !e.end));
+      if (!hasOpen) { idleHandled = false; return; }
       if (!idleHandled && Date.now() - lastActivity > 5 * 60_000) {
         idleHandled = true;
         if (window.confirm("Вы неактивны 5 минут. Вычесть простой из таймера?")) {
@@ -772,7 +805,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [api]);
 
-  // Звук завершения фазы
   const sessCount = state.sessions.length;
   const prevSess = useRef(sessCount);
   useEffect(() => {
@@ -780,7 +812,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     prevSess.current = sessCount;
   }, [sessCount]);
 
-  // Планировщик напоминаний (в десктопе — tokio::time + native notifications)
   useEffect(() => {
     const check = () => {
       const now = Date.now();
@@ -801,7 +832,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(h);
   }, [api]);
 
-  // Достижения
   useEffect(() => {
     const daily = buildDaily(state.tasks, state.sessions, 112);
     const stats = achStats(state.tasks, state.sessions, daily);
@@ -814,7 +844,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     achInit.current = true;
   }, [state.tasks, state.sessions, state.unlocked, api]);
 
-  // Автобэкап
   useEffect(() => {
     if (backupInit.current) return;
     backupInit.current = true;
@@ -836,7 +865,6 @@ export function useStore() {
   return v;
 }
 
-/** Активные задачи с учётом раздела, поиска, фильтра статуса. */
 export function selectTasks(state: AppState): Task[] {
   const { section, search, showDone } = state;
   const today = new Date(); today.setHours(0, 0, 0, 0);

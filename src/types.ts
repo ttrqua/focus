@@ -78,7 +78,9 @@ export type Section =
   | { kind: "settings" }
   | { kind: "architecture" }
   | { kind: "project"; id: string }
-  | { kind: "tag"; name: string };
+  | { kind: "tag"; name: string }
+  | { kind: "notes" };
+  
 
 export type SortMode = "smart" | "priority" | "due" | "created" | "manual";
 
@@ -147,6 +149,17 @@ export interface AppState {
   saveError: boolean;
   folder: import("./utils/folderBackup").Folder;
   editor: { kind: "project"; id: string } | { kind: "tag"; name: string } | null;
+  notes: Note[];
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+  projectId?: string | null;
+  tags?: string[];
 }
 
 export const STATUS_META: Record<Status, { label: string; color: string; short: string }> = {

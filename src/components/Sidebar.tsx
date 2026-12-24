@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { CalendarCheck, CalendarDays, Layers, Archive, Plus, BarChart3, Settings, Flame, Play, Pause, Maximize2, HardDrive, Pencil, X } from "lucide-react";
+import { CalendarCheck, CalendarDays, Layers, Archive, Plus, BarChart3, Settings, Flame, Play, Pause, Maximize2, HardDrive, Pencil, X, FileText } from "lucide-react";
 import { useStore } from "../store";
 import type { Section } from "../types";
 import { uid } from "../types";
@@ -185,6 +185,15 @@ export default function Sidebar() {
               {state.pomo.running ? "Пауза" : "Старт"}
             </button>
             <button className="icon-btn !h-7 !w-7" title="Режим фокуса" onClick={() => dispatch({ type: "ui", patch: { focusMode: true } })}><Maximize2 size={13} /></button>
+            <button
+  className="nav-item" // используй тот же класс, что у других пунктов
+  onClick={() => api.navigate({ kind: "notes" })}
+  style={state.section.kind === "notes" ? { background: "var(--bg-3)", color: "var(--text)" } : undefined}
+>
+  <FileText size={16} />
+  Заметки
+  {state.notes.length > 0 && <span className="ml-auto text-[11px] opacity-60">{state.notes.length}</span>}
+</button>
             <div className="ml-1 flex gap-1">
               {Array.from({ length: state.settings.cyclesBeforeLong }).map((_, i) => (
                 <span key={i} className="h-1.5 w-1.5 rounded-full" style={{ background: i < state.pomo.cycle % state.settings.cyclesBeforeLong ? "var(--accent)" : "color-mix(in srgb, var(--text) 15%, transparent)" }} />

@@ -3,12 +3,15 @@ import type { VoiceCommand } from "./parser";
 export type VoiceAction =
   | VoiceCommand
   | { type: "project"; name: string }
-  | { type: "complete_current" };
+  | { type: "complete_current" }
+  | { type: "note"; text: string };
 
 /** Расширенный разбор голосовых команд. Возвращает null, если фраза не команда. */
 export function parseVoiceCommand(raw: string): VoiceAction | null {
   const text = raw.trim().toLowerCase().replace(/[.,!?]+$/g, "");
   if (!text) return null;
+  const noteMatch = text.match(/^(?:заметка|заметку|запиши|записать|напиши)\s+(.+)/i);
+  if (noteMatch) return { type: "note", text: noteMatch[1].trim() };
 
   // Показать разделы
   if (/(покажи|открой|перейди)\s+(сегодня|на сегодня)/.test(text)) return { type: "show", target: "today" };

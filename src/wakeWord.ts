@@ -4,6 +4,23 @@ import { invoke, isDesktop } from "./desktop";
 const WAKE_RE =
   /^(?:[^\p{L}\p{N}]*(?:ну|привет|эй|окей|ок|слушай)[^\p{L}\p{N}]*)*[^\p{L}\p{N}]*(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])[\s,.:;!?\-]*/iu;
 
+const HALLUCINATIONS = [
+  /^спасибо[.!?]*$/i,
+  /^спасибо за (просмотр|внимание)[.!?]*$/i,
+  /^продолжение следует[.!?]*$/i,
+  /^субтитры.*$/i,
+  /^редактор субтитров.*$/i,
+  /^корректор.*$/i,
+  /^\[.*\]$/,
+  /^\(.*\)$/,
+];
+
+function isHallucination(t: string): boolean {
+  const s = t.trim();
+  if (!s || s.length < 2) return true;
+  return HALLUCINATIONS.some((re) => re.test(s));
+}
+
 export function stripWakeWord(text: string): string {
   return text.replace(WAKE_RE, "").trim();
 }
@@ -35,6 +52,7 @@ export class WakeWordListener {
   private calibration: number[] = [];
   private calibrating = true;
   private processing = false;
+  private speechSamples = 0;
 
   constructor(opts: WakeWordOptions) {
     this.opts = { lang: "ru", silenceMs: 5000, activationPauseMs: 1000, ...opts };
@@ -49,7 +67,7 @@ export class WakeWordListener {
       this.ctx = new AudioContext({ sampleRate: 16000 });
       if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
       this.src = this.ctx.createMediaStreamSource(this.stream);
-      const proc = this.ctx.createScriptProcessor(4096, 1, 1);
+      const proc = this.ctx.createScriptProcessor(1024, 1, 1);
       proc.onaudioprocess = (e) => this.onChunk(e.inputBuffer.getChannelData(0));
       this.src.connect(proc);
       proc.connect(this.ctx.destination);
@@ -57,6 +75,7 @@ export class WakeWordListener {
       this.running = true;
       this.calibrating = true;
       this.calibration = [];
+      this.speechSamples = 0;
       this.opts.onStateChange?.("idle");
       console.log("[wake] started");
     } catch (e) {
@@ -73,6 +92,7 @@ export class WakeWordListener {
     this.running = false;
     this.buf = new Float32Array(0);
     this.phase = "idle";
+    this.speechSamples = 0;
     this.opts.onStateChange?.("disabled");
   }
 
@@ -98,21 +118,36 @@ export class WakeWordListener {
       return;
     }
 
-    const speaking = level > this.noiseFloor * 1.5 + 0.002;
+    // порог выше, чтобы не срабатывать на шум
+    const speaking = level > this.noiseFloor * 2.2 + 0.004;
 
     if (this.phase === "idle") {
       if (speaking) {
         this.phase = "hearing";
         this.buf = new Float32Array(0);
-        this.appendChunk(samples);
+        this.speechSamples = 0;
+        const added = this.appendChunk(samples);
+        this.speechSamples = added;
         this.lastVoiceAt = now;
         this.opts.onStateChange?.("hearing");
       }
       return;
     }
 
-    this.appendChunk(samples);
-    if (speaking) this.lastVoiceAt = now;
+    const added = this.appendChunk(samples);
+    if (speaking) {
+      this.lastVoiceAt = now;
+      this.speechSamples += added;
+    }
+
+    // если активировали «Фокус», но 10 секунд ничего не говорим — возвращаемся в ожидание
+    if (this.phase === "command" && !speaking && now - this.lastVoiceAt > 10_000) {
+      this.phase = "idle";
+      this.buf = new Float32Array(0);
+      this.speechSamples = 0;
+      this.opts.onStateChange?.("idle");
+      return;
+    }
 
     const pauseLimit = this.phase === "hearing" ? this.opts.activationPauseMs : this.opts.silenceMs;
     if (now - this.lastVoiceAt >= pauseLimit) {
@@ -123,29 +158,36 @@ export class WakeWordListener {
     if (this.buf.length > maxLen) void this.flush();
   }
 
-  private appendChunk(samples: Float32Array) {
-    if (!this.ctx) return;
+  private appendChunk(samples: Float32Array): number {
+    if (!this.ctx) return 0;
     const rate = this.ctx.sampleRate;
     const rs = rate === 16000 ? samples : resampleTo16k(samples, rate);
     const next = new Float32Array(this.buf.length + rs.length);
     next.set(this.buf);
     next.set(rs, this.buf.length);
     this.buf = next;
+    return rs.length;
   }
 
   private async flush() {
     if (this.processing) return;
-    if (this.buf.length < 1600) {
+    const phaseBefore = this.phase;
+    const minSpeech = 16000 * 0.4; // минимум 0.4 сек реальной речи
+
+    if (this.buf.length < 1600 || this.speechSamples < minSpeech) {
       this.buf = new Float32Array(0);
+      this.speechSamples = 0;
       this.phase = "idle";
       this.opts.onStateChange?.("idle");
       return;
     }
+
     this.processing = true;
-    const phaseBefore = this.phase;
     const trimmed = trimAndNormalize(this.buf, this.noiseFloor);
     this.buf = new Float32Array(0);
+    this.speechSamples = 0;
     this.opts.onStateChange?.("recognizing");
+
     try {
       const pcm = floatToInt16(trimmed);
       const text = (await invoke<string>("transcribe", new Uint8Array(pcm.buffer), {
@@ -157,14 +199,16 @@ export class WakeWordListener {
       if (phaseBefore === "hearing") {
         if (hasWakeWord(clean)) {
           const rest = stripWakeWord(clean);
-          if (rest.length >= 2) {
+          if (rest.length >= 2 && !isHallucination(rest)) {
             this.phase = "idle";
             this.buf = new Float32Array(0);
+            this.speechSamples = 0;
             this.opts.onCommand(rest);
           } else {
             this.phase = "command";
             this.buf = new Float32Array(0);
-            this.lastVoiceAt = Date.now(); // сброс таймера, чтобы не сработал сразу
+            this.speechSamples = 0;
+            this.lastVoiceAt = Date.now();
             this.opts.onActivation?.();
           }
         } else {
@@ -172,15 +216,18 @@ export class WakeWordListener {
         }
       } else if (phaseBefore === "command") {
         const rest = stripWakeWord(clean) || clean;
-        if (rest.length >= 2 && !/^[\s.,!?-]*$/.test(rest)) {
+        if (rest.length >= 2 && !isHallucination(rest)) {
           this.opts.onCommand(rest);
         }
         this.phase = "idle";
         this.buf = new Float32Array(0);
+        this.speechSamples = 0;
       }
     } catch (e) {
       this.opts.onError?.(e);
       this.phase = "idle";
+      this.buf = new Float32Array(0);
+      this.speechSamples = 0;
     } finally {
       this.processing = false;
       this.opts.onStateChange?.(this.phase === "idle" ? "idle" : "command");

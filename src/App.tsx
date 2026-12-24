@@ -19,6 +19,7 @@ import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
 import { WakeWordListener } from "./wakeWord";
+import NotesView from "./views/NotesView";
 
 type WakeState = "idle" | "hearing" | "recognizing" | "command" | "disabled";
 
@@ -109,7 +110,7 @@ function Shell() {
         lang: state.settings.whisperLang,
         silenceMs: state.settings.wakeSilenceSec * 1000,
         onCommand: (text) => {
-          api.handleVoiceText(text);
+          api.handleVoiceCommand(text);
         },
         onActivation: () => {
           api.toast("Слушаю…", "info");
@@ -177,11 +178,17 @@ function Shell() {
               )
             ) : state.section.kind === "analytics" ? (
               <AnalyticsView />
-            ) : state.section.kind === "settings" ? (
+            )
+              : state.section.kind === "notes" ? (
+              <NotesView />
+            )
+             : state.section.kind === "settings" ? (
               <SettingsView />
             ) : (
               <ArchitectureView />
-            )}
+              
+            )
+            }
           </div>
         </div>
       </main>
