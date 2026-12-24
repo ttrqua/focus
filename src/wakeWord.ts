@@ -1,7 +1,7 @@
 import { invoke, isDesktop } from "./desktop";
 
 // Whisper часто слышит «Фокус» как «покус», «вокус», «фокусе», «фокуса», «focus»
-const WAKE_RE = /^(?:ну\s+)?(?:привет\s+)?(?:эй\s+)?(?:фокус|покус|вокус|фокусе|фокуса|focus)\b[\s,.:;!?\-]*/i;
+const WAKE_RE = /^(?:ну\s+)?(?:привет\s+)?(?:эй\s+)?(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])[\s,.:;!?\-]*/iu;
 
 export function stripWakeWord(text: string): string {
   return text.replace(WAKE_RE, "").trim();
