@@ -1,7 +1,8 @@
 import { invoke, isDesktop } from "./desktop";
 
-// Whisper часто слышит «Фокус» как «покус», «вокус», «фокусе», «фокуса», «focus»
-const WAKE_RE = /^(?:ну\s+)?(?:привет\s+)?(?:эй\s+)?(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])[\s,.:;!?\-]*/iu;
+// Ловим «Фокус» в начале фразы, допуская «Привет, », «Окей, », знаки препинания
+const WAKE_RE =
+  /^(?:[^\p{L}\p{N}]*(?:ну|привет|эй|окей|ок|слушай)[^\p{L}\p{N}]*)*[^\p{L}\p{N}]*(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])[\s,.:;!?\-]*/iu;
 
 export function stripWakeWord(text: string): string {
   return text.replace(WAKE_RE, "").trim();
@@ -30,7 +31,7 @@ export class WakeWordListener {
   private phase: "idle" | "hearing" | "command" = "idle";
   private buf: Float32Array = new Float32Array(0);
   private lastVoiceAt = 0;
-  private noiseFloor = 0.01;
+  private noiseFloor = 0.005;
   private calibration: number[] = [];
   private calibrating = true;
   private processing = false;
@@ -54,10 +55,10 @@ export class WakeWordListener {
       proc.connect(this.ctx.destination);
       this.proc = proc;
       this.running = true;
-      console.log("[wake] started");
       this.calibrating = true;
       this.calibration = [];
       this.opts.onStateChange?.("idle");
+      console.log("[wake] started");
     } catch (e) {
       this.opts.onError?.(e);
     }
@@ -96,8 +97,7 @@ export class WakeWordListener {
       }
       return;
     }
-    
-    console.log("[wake] level", level.toFixed(4), "floor", this.noiseFloor.toFixed(4), "phase", this.phase);
+
     const speaking = level > this.noiseFloor * 1.5 + 0.002;
 
     if (this.phase === "idle") {
@@ -153,23 +153,30 @@ export class WakeWordListener {
       })) || "";
       const clean = text.trim();
       console.log("[wake] whisper:", JSON.stringify(clean), "phaseBefore:", phaseBefore, "match:", hasWakeWord(clean));
+
       if (phaseBefore === "hearing") {
         if (hasWakeWord(clean)) {
           const rest = stripWakeWord(clean);
           if (rest.length >= 2) {
             this.phase = "idle";
+            this.buf = new Float32Array(0);
             this.opts.onCommand(rest);
           } else {
             this.phase = "command";
+            this.buf = new Float32Array(0);
+            this.lastVoiceAt = Date.now(); // сброс таймера, чтобы не сработал сразу
             this.opts.onActivation?.();
           }
         } else {
           this.phase = "idle";
         }
       } else if (phaseBefore === "command") {
-        const rest = stripWakeWord(clean);
-        if (rest.length >= 2) this.opts.onCommand(rest);
+        const rest = stripWakeWord(clean) || clean;
+        if (rest.length >= 2 && !/^[\s.,!?-]*$/.test(rest)) {
+          this.opts.onCommand(rest);
+        }
         this.phase = "idle";
+        this.buf = new Float32Array(0);
       }
     } catch (e) {
       this.opts.onError?.(e);
@@ -184,7 +191,6 @@ export class WakeWordListener {
 function resampleTo16k(input: Float32Array, fromRate: number): Float32Array {
   const ratio = fromRate / 16000;
   if (Math.abs(ratio - 3) < 0.02) {
-    // 48k → 16k: усредняем по 3
     const out = new Float32Array(Math.floor(input.length / 3));
     for (let i = 0, j = 0; j < out.length; i += 3, j++) {
       out[j] = (input[i] + input[i + 1] + input[i + 2]) / 3;
@@ -209,7 +215,7 @@ function trimAndNormalize(buf: Float32Array, noiseFloor: number): Float32Array {
   let start = 0, end = buf.length - 1;
   while (start < buf.length && Math.abs(buf[start]) < thr) start++;
   while (end > start && Math.abs(buf[end]) < thr) end--;
-  const pad = 1600; // 100 мс
+  const pad = 1600;
   const s = Math.max(0, start - pad);
   const e = Math.min(buf.length, end + pad + 1);
   const slice = buf.subarray(s, e);
