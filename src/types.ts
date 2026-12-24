@@ -99,6 +99,8 @@ export interface Settings {
   weekStart: 1;
   extraViews: boolean;
   gamification: boolean;
+  handsFree: boolean;
+  wakeSilenceSec: number;
 }
 
 export interface PomoState {

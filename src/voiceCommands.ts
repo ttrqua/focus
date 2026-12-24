@@ -21,8 +21,9 @@ export function parseVoiceCommand(raw: string): VoiceAction | null {
   if (proj) return { type: "project", name: proj[1].trim() };
 
   // Помодоро / фокус
-  if (/(запусти|начни|включи)\s+(помодор|помидор|фокус)/.test(text)) return { type: "pomo_start" };
-  if (/(режим\s+)?фокус/.test(text)) return { type: "focus_on" };
+  if (/(запусти|начни|включи|старт|запускай)\s+(помодор\w*|помидор\w*|таймер|фокус)/.test(text)) return { type: "pomo_start" };
+  if (/(помодор|помидор)/.test(text)) return { type: "pomo_start" };
+  if (/(режим\s+)?фокус/.test(text)) return { type: "focus_on" }
   if (/(останови|стоп|пауза)/.test(text)) return { type: "stop" };
 
   // Завершить текущую задачу

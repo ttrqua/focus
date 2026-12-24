@@ -154,6 +154,28 @@ export default function SettingsView() {
             <option value="en">English</option>
           </select>
         } />
+        <Row
+          label="Свободные руки"
+          sub="Сказать «Фокус», замолчать на 5 секунд — команда выполнится"
+          control={<Toggle checked={s.handsFree} onChange={(v) => {
+            set({ handsFree: v });
+            if (v) api.toast("Свободные руки включены. Скажи «Фокус»…", "ok");
+          }} />}
+        />
+        {s.handsFree && (
+        <Row
+            label="Пауза после фразы"
+            sub="сколько ждать тишины перед распознаванием"
+            control={
+              <select className="input !w-[110px]" value={s.wakeSilenceSec}
+                onChange={(e) => set({ wakeSilenceSec: Number(e.target.value) })}>
+                <option value={3}>3 сек</option>
+                <option value={5}>5 сек</option>
+                <option value={8}>8 сек</option>
+              </select>
+            }
+          />
+        )}
         <div className="mt-2 rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--bg-3)", color: "var(--muted)" }}>
           {isDesktop ? "Голос распознаётся на этом компьютере, без интернета." : "Голос распознаёт сам браузер. Для этого нужен интернет, а запись может передаваться на серверы Microsoft или Google. Ввод текстом работает без сети."}
         </div>

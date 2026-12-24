@@ -19,6 +19,7 @@ import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
 import { checkForUpdates } from "./desktop";
+import { WakeWordListener } from "./wakeWord";
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
@@ -28,7 +29,7 @@ function isTyping(e: KeyboardEvent): boolean {
 }
 
 function Shell() {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, api } = useStore();
   const quickRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taskSection = isTaskSection(state.section.kind);
@@ -87,6 +88,30 @@ function Shell() {
     window.addEventListener("fokus:quick", quick);
     return () => window.removeEventListener("fokus:quick", quick);
   }, [dispatch]);
+
+  const wakeRef = useRef<WakeWordListener | null>(null);
+
+useEffect(() => {
+  if (!isDesktop || !state.settings.handsFree || state.voiceOpen) {
+    wakeRef.current?.stop();
+    wakeRef.current = null;
+    return;
+  }
+  if (!wakeRef.current) {
+    wakeRef.current = new WakeWordListener({
+      lang: state.settings.whisperLang,
+      silenceMs: state.settings.wakeSilenceSec * 1000,
+      onCommand: (text) => { api.handleVoiceText(text); },
+      onActivation: () => { api.toast("Слушаю…", "info"); },
+      onError: (e) => { console.error("wake word:", e); },
+    });
+    void wakeRef.current.start();
+  }
+  return () => {
+    wakeRef.current?.stop();
+    wakeRef.current = null;
+  };
+}, [isDesktop, state.settings.handsFree, state.settings.whisperLang, state.settings.wakeSilenceSec, state.voiceOpen, api]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
