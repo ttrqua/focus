@@ -9,14 +9,14 @@ const MAX_BYTES: usize = 16_000 * 2 * 60; // минута звука 16 кГц, 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn engine_dir(app: &AppHandle) -> Option<PathBuf> {
-    // 1. Скачанные ассеты — переживают обновления установщика
-    if let Ok(data) = app.path().local_data_dir() {
+    // 1. Скачанные ассеты
+    if let Ok(data) = app.path().app_local_data_dir() {
         let dir = data.join("whisper");
         if dir.join("whisper-cli.exe").is_file() && dir.join("ggml-base.bin").is_file() {
             return Some(dir);
         }
     }
-    // 2. Fallback — CPU-сборка из установщика (модели нет, transcribe вернёт ошибку)
+    // 2. Fallback из установщика
     if let Ok(res) = app.path().resource_dir() {
         let dir = res.join("whisper");
         if dir.join("whisper-cli.exe").is_file() && dir.join("ggml-base.bin").is_file() {

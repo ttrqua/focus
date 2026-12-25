@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const MODEL_URL: &str =
@@ -10,9 +11,10 @@ const CUDA_MARKER: &str = ".cuda-v1";
 
 #[tauri::command]
 pub async fn ensure_assets(app: AppHandle) -> Result<String, String> {
+    // ВАЖНО: app_local_data_dir() => %LOCALAPPDATA%\dev.fokus.todo
     let dir = app
         .path()
-        .local_data_dir()
+        .app_local_data_dir()
         .map_err(|e| e.to_string())?
         .join("whisper");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -48,45 +50,93 @@ async fn download(app: &AppHandle, url: &str, dest: &Path) -> Result<(), String>
     use tokio::io::AsyncWriteExt;
 
     let client = reqwest::Client::builder()
-        .user_agent("Fokus/2.4")
+        .user_agent("Fokus/2.5")
+        .timeout(Duration::from_secs(1800)) // 30 минут
+        .connect_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .http1_only() // часто лечит "error decoding response body" на CDN/HF
         .build()
         .map_err(|e| e.to_string())?;
 
-    let res = client.get(url).send().await.map_err(|e| e.to_string())?;
-    if !res.status().is_success() {
-        return Err(format!("HTTP {}", res.status()));
-    }
+    let mut last_err = String::new();
 
-    let total = res.content_length().unwrap_or(0);
-    let tmp = dest.with_extension("part");
-    let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
-    let mut stream = res.bytes_stream();
-    let mut downloaded: u64 = 0;
+    for attempt in 1..=4 {
+        let tmp = dest.with_extension("part");
+        let _ = tokio::fs::remove_file(&tmp).await;
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        downloaded += chunk.len() as u64;
-
-        let percent = if total > 0 {
-            ((downloaded as f64 / total as f64) * 100.0) as u32
-        } else {
-            0
+        let res = match client.get(url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("send: {e}");
+                eprintln!("[assets] попытка {attempt}: {last_err}");
+                tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+                continue;
+            }
         };
-        let _ = app.emit(
-            "assets:progress",
-            serde_json::json!({
-                "phase": "downloading",
-                "file": dest.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                "percent": percent.min(100),
-            }),
-        );
+
+        if !res.status().is_success() {
+            last_err = format!("HTTP {}", res.status());
+            eprintln!("[assets] попытка {attempt}: {last_err}");
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            continue;
+        }
+
+        let total = res.content_length().unwrap_or(0);
+        let mut file = match tokio::fs::File::create(&tmp).await {
+            Ok(f) => f,
+            Err(e) => return Err(format!("create file: {e}")),
+        };
+
+        let mut stream = res.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut failed = false;
+
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(bytes) => {
+                    if let Err(e) = file.write_all(&bytes).await {
+                        last_err = format!("write: {e}");
+                        failed = true;
+                        break;
+                    }
+                    downloaded += bytes.len() as u64;
+                    let percent = if total > 0 {
+                        ((downloaded as f64 / total as f64) * 100.0) as u32
+                    } else {
+                        0
+                    };
+                    let _ = app.emit(
+                        "assets:progress",
+                        serde_json::json!({
+                            "phase": "downloading",
+                            "file": dest.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                            "percent": percent.min(100),
+                        }),
+                    );
+                }
+                Err(e) => {
+                    last_err = format!("decode: {e}");
+                    failed = true;
+                    break;
+                }
+            }
+        }
+
+        let _ = file.flush().await;
+        drop(file);
+
+        if failed {
+            eprintln!("[assets] попытка {attempt}: {last_err}");
+            let _ = tokio::fs::remove_file(&tmp).await;
+            tokio::time::sleep(Duration::from_secs(2 * attempt as u64)).await;
+            continue;
+        }
+
+        tokio::fs::rename(&tmp, dest).await.map_err(|e| e.to_string())?;
+        return Ok(());
     }
 
-    file.flush().await.ok();
-    drop(file);
-    tokio::fs::rename(&tmp, dest).await.map_err(|e| e.to_string())?;
-    Ok(())
+    Err(format!("Не удалось скачать {url}: {last_err}"))
 }
 
 fn extract_cuda(zip_path: &Path, out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -109,7 +159,9 @@ fn extract_cuda(zip_path: &Path, out_dir: &Path) -> Result<(), Box<dyn std::erro
     }
 
     for entry in walkdir::WalkDir::new(&tmp).into_iter().filter_map(|e| e.ok()) {
-        if !entry.file_type().is_file() { continue; }
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
         let wanted = name == "whisper-cli.exe"
             || name == "whisper.dll"
