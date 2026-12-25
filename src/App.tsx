@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { isDesktop, syncReminders, checkForUpdates } from "./desktop";
+import { listen } from "@tauri-apps/api/event";
+import {
+  isDesktop,
+  syncReminders,
+  invoke,
+  checkForUpdates,
+  onUpdateProgress,
+  type UpdateProgress,
+} from "./desktop";
 import { StoreProvider, useStore } from "./store";
 import Sidebar from "./components/Sidebar";
 import TopBar, { isTaskSection } from "./components/TopBar";
@@ -18,10 +26,16 @@ import TimelineView from "./views/TimelineView";
 import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
-import { WakeWordListener } from "./wakeWord";
 import NotesView from "./views/NotesView";
+import { WakeWordListener } from "./wakeWord";
 
 type WakeState = "idle" | "hearing" | "recognizing" | "command" | "disabled";
+
+interface AssetsProgress {
+  phase: string;
+  file?: string;
+  percent: number;
+}
 
 function isTyping(e: KeyboardEvent): boolean {
   const el = e.target as HTMLElement | null;
@@ -37,18 +51,50 @@ function Shell() {
   const taskSection = isTaskSection(state.section.kind);
   const sectionKey = JSON.stringify(state.section);
   const [wakeState, setWakeState] = useState<WakeState>("idle");
+  const [upd, setUpd] = useState<UpdateProgress>({ phase: "idle" });
+  const [assets, setAssets] = useState<AssetsProgress | null>(null);
 
+  // Прогресс автообновления (плагин updater)
+  useEffect(() => onUpdateProgress(setUpd), []);
+
+  // Проверка обновлений при старте и раз в 4 часа
   useEffect(() => {
     if (!isDesktop) return;
     void checkForUpdates();
 
     const timer = setInterval(() => {
       void checkForUpdates();
-    }, 4 * 60 * 60 * 1000); // каждые 4 часа
+    }, 4 * 60 * 60 * 1000);
 
     return () => clearInterval(timer);
   }, []);
 
+  // Первый запуск после обновления: докачиваем модель Whisper и CUDA в %LOCALAPPDATA%.
+  useEffect(() => {
+    if (!isDesktop) return;
+    let unlisten: (() => void) | undefined;
+
+    (async () => {
+      unlisten = await listen<AssetsProgress>("assets:progress", (e) => {
+        if (e.payload.phase === "done") setAssets(null);
+        else setAssets(e.payload);
+      });
+
+      try {
+        await invoke<string>("ensure_assets");
+      } catch (err) {
+        console.error("assets:", err);
+        setAssets(null);
+        api.toast("Не удалось загрузить Whisper — голос может не работать", "danger");
+      }
+    })();
+
+    return () => {
+      unlisten?.();
+    };
+  }, [api]);
+
+  // Горячие клавиши
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
@@ -85,7 +131,7 @@ function Shell() {
     if (isDesktop) syncReminders(state);
   }, [state.tasks, state.settings.notifications, state.pomo.running, state.pomo.endsAt]);
 
-  // глобальная клавиша и пункт меню в трее
+  // Глобальная клавиша и пункт меню в трее
   useEffect(() => {
     const quick = () =>
       dispatch({
@@ -96,10 +142,11 @@ function Shell() {
     return () => window.removeEventListener("fokus:quick", quick);
   }, [dispatch]);
 
+  // Wake word (свободные руки). Не запускаем, пока докачиваются ассеты.
   const wakeRef = useRef<WakeWordListener | null>(null);
 
   useEffect(() => {
-    if (!isDesktop || !state.settings.handsFree || state.voiceOpen) {
+    if (!isDesktop || !state.settings.handsFree || state.voiceOpen || assets !== null) {
       wakeRef.current?.stop();
       wakeRef.current = null;
       setWakeState("disabled");
@@ -135,6 +182,7 @@ function Shell() {
     state.settings.whisperLang,
     state.settings.wakeSilenceSec,
     state.voiceOpen,
+    assets,
     api,
   ]);
 
@@ -178,17 +226,13 @@ function Shell() {
               )
             ) : state.section.kind === "analytics" ? (
               <AnalyticsView />
-            )
-              : state.section.kind === "notes" ? (
+            ) : state.section.kind === "notes" ? (
               <NotesView />
-            )
-             : state.section.kind === "settings" ? (
+            ) : state.section.kind === "settings" ? (
               <SettingsView />
             ) : (
               <ArchitectureView />
-              
-            )
-            }
+            )}
           </div>
         </div>
       </main>
@@ -201,6 +245,7 @@ function Shell() {
       <Editor />
       <Toasts />
 
+      {/* Индикатор wake word */}
       {isDesktop &&
         state.settings.handsFree &&
         (wakeState === "hearing" || wakeState === "recognizing" || wakeState === "command") && (
@@ -235,6 +280,56 @@ function Shell() {
             {wakeState === "hearing" ? "Слышу…" : wakeState === "recognizing" ? "Распознаю…" : "Слушаю команду…"}
           </div>
         )}
+
+      {/* Прогресс автообновления */}
+      {upd.phase !== "idle" && upd.phase !== "checking" && (
+        <div
+          className="fixed bottom-16 right-4 z-[100] w-[260px] rounded-xl border p-3 shadow-lg"
+          style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}
+        >
+          <div className="mb-1 flex items-center justify-between text-[12px] font-semibold">
+            <span>
+              {upd.phase === "downloading" && `Скачиваю v${upd.version ?? ""}…`}
+              {upd.phase === "installing" && "Устанавливаю…"}
+              {upd.phase === "done" && "Перезапуск…"}
+            </span>
+            {upd.phase === "downloading" && <span className="font-mono">{upd.percent ?? 0}%</span>}
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--bg-3)" }}>
+            <div
+              className="h-full transition-[width]"
+              style={{
+                width:
+                  upd.phase === "downloading"
+                    ? `${upd.percent ?? 0}%`
+                    : upd.phase === "installing" || upd.phase === "done"
+                    ? "100%"
+                    : "15%",
+                background: "var(--accent)",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Прогресс докачки Whisper при первом запуске после обновления */}
+      {assets && (
+        <div
+          className="fixed bottom-4 left-4 z-[100] w-[300px] rounded-xl border p-3 shadow-lg"
+          style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}
+        >
+          <div className="mb-1 flex items-center justify-between text-[12px] font-semibold">
+            <span>Первый запуск: загружаю {assets.file ?? "Whisper"}…</span>
+            <span className="font-mono">{assets.percent}%</span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: "var(--bg-3)" }}>
+            <div
+              className="h-full transition-[width]"
+              style={{ width: `${assets.percent}%`, background: "var(--accent)" }}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

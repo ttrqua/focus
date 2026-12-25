@@ -4,6 +4,7 @@ import { fmtTime } from "./utils/date";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
+
 type Invoke = <T = void>(cmd: string, args?: unknown, options?: { headers: Record<string, string> }) => Promise<T>;
 const tauri = (): { core: { invoke: Invoke } } | undefined =>
   typeof window === "undefined" ? undefined : (window as any).__TAURI__;
@@ -13,6 +14,24 @@ export const invoke: Invoke = (cmd, args, options) => {
   const api = tauri();
   return api ? api.core.invoke(cmd, args, options) : Promise.reject(new Error("только в приложении"));
 };
+export type UpdatePhase = "checking" | "downloading" | "installing" | "done" | "idle";
+
+export interface UpdateProgress {
+  phase: UpdatePhase;
+  percent?: number;
+  version?: string;
+  error?: string;
+}
+
+type UpdateCb = (p: UpdateProgress) => void;
+const updateCbs = new Set<UpdateCb>();
+export function onUpdateProgress(cb: UpdateCb): () => void {
+  updateCbs.add(cb);
+  return () => { updateCbs.delete(cb); };
+}
+function emitUpdate(p: UpdateProgress) {
+  updateCbs.forEach((cb) => cb(p));
+}
 
 export function syncReminders(state: AppState) {
   const items: { id: string; at: number; title: string; body: string }[] = [];
@@ -84,9 +103,10 @@ export class WhisperRecognizer {
   }
 }
 
-export async function checkForUpdates(): Promise<void> {
+export async function checkForUpdates(
+  onProgress?: (percent: number, phase: "downloading" | "installing") => void
+): Promise<void> {
   if (!isDesktop) return;
-
   try {
     const update = await check();
     if (!update) return;
@@ -96,7 +116,24 @@ export async function checkForUpdates(): Promise<void> {
     );
     if (!yes) return;
 
-    await update.downloadAndInstall();
+    let total = 0;
+    let downloaded = 0;
+
+    await update.downloadAndInstall((event) => {
+      switch (event.event) {
+        case "Started":
+          total = event.data.contentLength ?? 0;
+          onProgress?.(0, "downloading");
+          break;
+        case "Progress":
+          downloaded += event.data.chunkLength;
+          if (total > 0) onProgress?.(Math.min(100, (downloaded / total) * 100), "downloading");
+          break;
+        case "Finished":
+          onProgress?.(100, "installing");
+          break;
+      }
+    });
     await relaunch();
   } catch (e) {
     console.error("Ошибка проверки обновлений:", e);

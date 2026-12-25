@@ -5,6 +5,7 @@
 mod files;
 mod reminders;
 mod voice;
+mod assets;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
@@ -154,6 +155,7 @@ fn main() {
             files::write_backup,
             files::save_export,
             voice::transcribe,
+            assets::ensure_assets,
         ])
         .run(tauri::generate_context!());
 

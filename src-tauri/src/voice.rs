@@ -9,8 +9,21 @@ const MAX_BYTES: usize = 16_000 * 2 * 60; // минута звука 16 кГц, 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn engine_dir(app: &AppHandle) -> Option<PathBuf> {
-    let dir = app.path().resource_dir().ok()?.join("whisper");
-    (dir.join("whisper-cli.exe").is_file() && dir.join("ggml-base.bin").is_file()).then_some(dir)
+    // 1. Скачанные ассеты — переживают обновления установщика
+    if let Ok(data) = app.path().local_data_dir() {
+        let dir = data.join("whisper");
+        if dir.join("whisper-cli.exe").is_file() && dir.join("ggml-base.bin").is_file() {
+            return Some(dir);
+        }
+    }
+    // 2. Fallback — CPU-сборка из установщика (модели нет, transcribe вернёт ошибку)
+    if let Ok(res) = app.path().resource_dir() {
+        let dir = res.join("whisper");
+        if dir.join("whisper-cli.exe").is_file() && dir.join("ggml-base.bin").is_file() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 fn wav(pcm: &[u8]) -> Vec<u8> {
