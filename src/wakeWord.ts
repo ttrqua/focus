@@ -1,7 +1,9 @@
 import { invoke, isDesktop } from "./desktop";
 
-// Ловим «Фокус» в начале фразы, допуская «Привет, », «Окей, », знаки препинания
-const WAKE_RE =
+// «Фокус» может стоять в любом месте фразы
+const WAKE_CORE = /(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])/iu;
+// «Фокус» в начале (с возможным «привет/окей/…» и пунктуацией)
+const WAKE_START =
   /^(?:[^\p{L}\p{N}]*(?:ну|привет|эй|окей|ок|слушай)[^\p{L}\p{N}]*)*[^\p{L}\p{N}]*(?:фокус|покус|вокус|фокусе|фокуса|focus)(?![\p{L}])[\s,.:;!?\-]*/iu;
 
 const HALLUCINATIONS = [
@@ -22,10 +24,22 @@ function isHallucination(t: string): boolean {
 }
 
 export function stripWakeWord(text: string): string {
-  return text.replace(WAKE_RE, "").trim();
+  const s = text.trim();
+  const mStart = WAKE_START.exec(s);
+  if (mStart) return s.slice(mStart[0].length).trim();
+
+  const mAny = WAKE_CORE.exec(s);
+  if (mAny) {
+    return s
+      .slice(mAny.index + mAny[0].length)
+      .replace(/^[\s,.:;!?\-]+/, "")
+      .trim();
+  }
+  return s;
 }
+
 export function hasWakeWord(text: string): boolean {
-  return WAKE_RE.test(text.trim());
+  return WAKE_CORE.test(text.trim());
 }
 
 export interface WakeWordOptions {
@@ -118,7 +132,6 @@ export class WakeWordListener {
       return;
     }
 
-    // порог выше, чтобы не срабатывать на шум
     const speaking = level > this.noiseFloor * 2.2 + 0.004;
 
     if (this.phase === "idle") {
@@ -140,7 +153,6 @@ export class WakeWordListener {
       this.speechSamples += added;
     }
 
-    // если активировали «Фокус», но 10 секунд ничего не говорим — возвращаемся в ожидание
     if (this.phase === "command" && !speaking && now - this.lastVoiceAt > 10_000) {
       this.phase = "idle";
       this.buf = new Float32Array(0);
@@ -172,7 +184,7 @@ export class WakeWordListener {
   private async flush() {
     if (this.processing) return;
     const phaseBefore = this.phase;
-    const minSpeech = 16000 * 0.4; // минимум 0.4 сек реальной речи
+    const minSpeech = 16000 * 0.4;
 
     if (this.buf.length < 1600 || this.speechSamples < minSpeech) {
       this.buf = new Float32Array(0);
@@ -215,7 +227,7 @@ export class WakeWordListener {
           this.phase = "idle";
         }
       } else if (phaseBefore === "command") {
-        const rest = stripWakeWord(clean) || clean;
+        const rest = clean; // активатор уже сказан раньше — не режем «фокус» из команды
         if (rest.length >= 2 && !isHallucination(rest)) {
           this.opts.onCommand(rest);
         }
