@@ -14,6 +14,7 @@ import type { ParsedTask } from "./parser";
 import { parseCommand, parseTask } from "./parser";
 import { parseVoiceCommand } from "./voiceCommands";
 import type { VoiceAction } from "./voiceCommands";
+import { nlu } from "./nlu";
 
 const LS_KEY = "fokus-state-v2";
 const PROJECT_COLORS = ["#4da3ff", "#3ecf8e", "#ff5d6c", "#a78bfa", "#ffb224", "#2fd4e6", "#f45bb5"];
@@ -496,7 +497,7 @@ export interface Api {
   deleteTasks: (ids: string[]) => void;
   runCommand: (cmd: VoiceAction) => void;
   handleVoiceText: (text: string) => { kind: "command" | "task"; label: string };
-  handleVoiceCommand: (text: string) => void;
+ handleVoiceCommand: (text: string) => Promise<void>;
   navigate: (s: Section) => void;
   setView: (v: ViewMode) => void;
   createBackup: (auto: boolean, download?: boolean) => void;
@@ -678,26 +679,78 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return { kind: "task", label: t.title };
     };
 
-    const handleVoiceCommand = (text: string) => {
-      const clean = text.trim();
-      if (!clean) return;
+    const handleVoiceCommand = async (text: string) => {
+  const clean = text.trim();
+  if (!clean) return;
 
-      const cmd = parseVoiceCommand(clean) ?? parseCommand(clean);
-      if (cmd) {
-        runCommand(cmd);
-        return;
-      }
-
-      const m = clean.match(/^(?:добавь|создай|новая)\s+задачу[:\s]+(.+)/i);
-      if (m && m[1].trim()) {
-        const parsed = parseTask(m[1].trim());
-        const t = addParsed(parsed);
-        toast(`Создано: ${t.title}`, "ok");
-        return;
-      }
-
-      toast(`Не понял команду: «${clean}»`, "warn");
+  // 1. Сначала пробуем нейросеть
+  try {
+    const ctx = {
+      today: new Date().toLocaleDateString("ru-RU"),
+      projects: ref.current.projects.map((p) => p.name),
+      currentTaskTitle: ref.current.pomo.taskId
+        ? ref.current.tasks.find((t) => t.id === ref.current.pomo.taskId)?.title ?? null
+        : null,
     };
+    const action = await nlu(clean, ctx);
+
+    if (action.action !== "none") {
+      // превращаем действие в вызовы твоего API
+      switch (action.action) {
+        case "create_task": {
+          // due приходит как ISO-строка — парсим в timestamp
+          const due = action.due ? new Date(action.due).getTime() : null;
+          const task = addTask({
+            title: action.title,
+            due,
+            priority: (action.priority as any) ?? 4,
+            projectId: action.project
+              ? ref.current.projects.find((p) => p.name.toLowerCase() === action.project!.toLowerCase())?.id ?? null
+              : null,
+          });
+          toast(`Создано: ${task.title}`, "ok");
+          return;
+        }
+        case "add_note":
+          addNote({ content: action.text });
+          toast("Заметка создана", "ok");
+          return;
+        case "complete_current": {
+          const id = ref.current.pomo.taskId ?? ref.current.selectedTaskId;
+          const t = id ? ref.current.tasks.find((x) => x.id === id) : null;
+          if (t && t.status !== "done") { setStatus(t.id, "done"); toast("Задача завершена", "ok"); }
+          else toast("Нет текущей задачи", "info");
+          return;
+        }
+        case "show":
+          navigate({ kind: action.section });
+          return;
+        case "start_pomo":
+          dispatch({ type: "pomo", op: "start" });
+          toast("Помодоро запущен", "ok");
+          return;
+        case "stop":
+          dispatch({ type: "pomo", op: "pause" });
+          dispatch({ type: "track/stopAll" });
+          toast("Остановлено", "warn");
+          return;
+        case "delete_done": {
+          const ids = ref.current.tasks.filter((t) => t.status === "done" && !t.deletedAt && !t.archived).map((t) => t.id);
+          if (ids.length) deleteTasks(ids);
+          return;
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("NLU упала, используем парсер", e);
+  }
+
+  // 2. Fallback — старые регулярки
+  const cmd = parseVoiceCommand(clean) ?? parseCommand(clean);
+  if (cmd) { runCommand(cmd); return; }
+
+  toast(`Не понял команду: «${clean}»`, "warn");
+};
 
     const createBackup = (auto: boolean, download = false) => {
       const s = ref.current;

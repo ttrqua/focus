@@ -110,7 +110,7 @@ function Shell() {
         lang: state.settings.whisperLang,
         silenceMs: state.settings.wakeSilenceSec * 1000,
         onCommand: (text) => {
-          api.handleVoiceCommand(text);
+          void api.handleVoiceCommand(text);
         },
         onActivation: () => {
           api.toast("Слушаю…", "info");
