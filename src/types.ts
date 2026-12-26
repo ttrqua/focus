@@ -4,8 +4,8 @@ export type ViewMode = "list" | "kanban" | "calendar" | "timeline";
 
 export interface Recurrence {
   kind: "daily" | "weekdays" | "weekly" | "custom";
-  interval?: number; // для custom: каждые N дней
-  weekdays?: number[]; // 0=Пн … 6=Вс
+  interval?: number;
+  weekdays?: number[];
 }
 
 export interface Subtask {
@@ -29,9 +29,9 @@ export interface Task {
   priority: Priority;
   projectId: string | null;
   tags: string[];
-  due: number | null; // epoch ms
+  due: number | null;
   hasTime: boolean;
-  reminderMin: number | null; // за N минут до дедлайна
+  reminderMin: number | null;
   recurrence: Recurrence | null;
   estimateMin: number | null;
   subtasks: Subtask[];
@@ -69,6 +69,18 @@ export interface BackupMeta {
   auto: boolean;
 }
 
+export interface Note {
+  id: string;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+  projectId?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  deletedAt?: number | null;
+}
+
 export type Section =
   | { kind: "today" }
   | { kind: "all" }
@@ -80,7 +92,6 @@ export type Section =
   | { kind: "project"; id: string }
   | { kind: "tag"; name: string }
   | { kind: "notes" };
-  
 
 export type SortMode = "smart" | "priority" | "due" | "created" | "manual";
 
@@ -109,7 +120,7 @@ export interface PomoState {
   phase: "focus" | "break" | "long";
   running: boolean;
   endsAt: number | null;
-  remaining: number; // сек, когда на паузе
+  remaining: number;
   taskId: string | null;
   cycle: number;
 }
@@ -150,16 +161,7 @@ export interface AppState {
   folder: import("./utils/folderBackup").Folder;
   editor: { kind: "project"; id: string } | { kind: "tag"; name: string } | null;
   notes: Note[];
-}
-
-export interface Note {
-  id: string;
-  title: string;
-  content: string;
-  createdAt: number;
-  updatedAt: number;
-  projectId?: string | null;
-  tags?: string[];
+  selectedNoteId: string | null;
 }
 
 export const STATUS_META: Record<Status, { label: string; color: string; short: string }> = {

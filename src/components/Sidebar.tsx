@@ -23,8 +23,9 @@ export default function Sidebar() {
       all: alive.filter((t) => t.status !== "done").length,
       upcoming: alive.filter((t) => t.status !== "done" && t.due !== null && t.due >= today + DAY).length,
       archive: state.tasks.filter((t) => !t.deletedAt && (t.archived || t.status === "done")).length,
+      notes: state.notes.filter((n) => !n.deletedAt).length,
     };
-  }, [state.tasks, today]);
+  }, [state.tasks, state.notes, today]);
 
   const tags = useMemo(() => {
     const map = new Map<string, number>();
@@ -69,7 +70,6 @@ export default function Sidebar() {
         className={`fixed inset-y-0 left-0 z-50 flex w-[280px] flex-col border-r transition-transform lg:static lg:translate-x-0 ${state.sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}
         style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}
       >
-        {/* Логотип */}
         <div className="flex items-center gap-3 px-5 pb-4 pt-5">
           <div className="grid h-9 w-9 flex-none place-items-center rounded-xl font-display text-[15px] font-bold" style={{ background: "var(--accent)", color: "var(--accent-ink)", boxShadow: "0 4px 20px -4px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
             Ф
@@ -87,7 +87,6 @@ export default function Sidebar() {
           </button>
         </div>
 
-        {/* Streak */}
         {state.settings.gamification && <div className="mx-4 mb-3 flex items-center gap-2.5 rounded-xl border px-3 py-2.5" style={{ borderColor: "color-mix(in srgb, var(--p2) 30%, transparent)", background: "color-mix(in srgb, var(--p2) 8%, transparent)" }}>
           <Flame size={17} style={{ color: "var(--p2)", fill: "color-mix(in srgb, var(--p2) 30%, transparent)" }} />
           <div className="flex-1">
@@ -102,6 +101,9 @@ export default function Sidebar() {
           <NavBtn s={{ kind: "upcoming" }} icon={<CalendarDays size={16} />} label="Предстоящие" count={counts.upcoming} />
           <NavBtn s={{ kind: "all" }} icon={<Layers size={16} />} label="Все задачи" count={counts.all} />
           <NavBtn s={{ kind: "archive" }} icon={<Archive size={16} />} label="Архив" count={counts.archive} />
+          <NavBtn s={{ kind: "notes" }} icon={<FileText size={16} />} label="Заметки" count={counts.notes} />
+          <NavBtn s={{ kind: "analytics" }} icon={<BarChart3 size={16} />} label="Аналитика" />
+          <NavBtn s={{ kind: "settings" }} icon={<Settings size={16} />} label="Настройки" />
 
           <div className="flex items-center justify-between px-3 pb-1 pt-5">
             <span className="label">Проекты</span>
@@ -162,14 +164,10 @@ export default function Sidebar() {
             </>
           )}
 
-          <div className="px-3 pb-1 pt-5"><span className="label">Ещё</span></div>
-          <div className="space-y-0.5">
-            <NavBtn s={{ kind: "analytics" }} icon={<BarChart3 size={16} />} label="Аналитика" />
-            <NavBtn s={{ kind: "settings" }} icon={<Settings size={16} />} label="Настройки" />
-          </div>
+
         </nav>
 
-        {/* Pomodoro mini */}
+        {/* Pomodoro mini — только таймер и управление */}
         <div className="mx-3 mb-3 rounded-xl border p-3" style={{ borderColor: "var(--line)", background: "var(--bg-3)" }}>
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full" style={{ background: state.pomo.phase === "focus" ? "var(--p1)" : "var(--ok)", animation: state.pomo.running ? "pulseDot 1.6s infinite" : "none" }} />
@@ -185,15 +183,6 @@ export default function Sidebar() {
               {state.pomo.running ? "Пауза" : "Старт"}
             </button>
             <button className="icon-btn !h-7 !w-7" title="Режим фокуса" onClick={() => dispatch({ type: "ui", patch: { focusMode: true } })}><Maximize2 size={13} /></button>
-            <button
-  className="nav-item" // используй тот же класс, что у других пунктов
-  onClick={() => api.navigate({ kind: "notes" })}
-  style={state.section.kind === "notes" ? { background: "var(--bg-3)", color: "var(--text)" } : undefined}
->
-  <FileText size={16} />
-  Заметки
-  {state.notes.length > 0 && <span className="ml-auto text-[11px] opacity-60">{state.notes.length}</span>}
-</button>
             <div className="ml-1 flex gap-1">
               {Array.from({ length: state.settings.cyclesBeforeLong }).map((_, i) => (
                 <span key={i} className="h-1.5 w-1.5 rounded-full" style={{ background: i < state.pomo.cycle % state.settings.cyclesBeforeLong ? "var(--accent)" : "color-mix(in srgb, var(--text) 15%, transparent)" }} />

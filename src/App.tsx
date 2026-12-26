@@ -191,7 +191,7 @@ function Shell() {
   }, [sectionKey, state.view]);
 
   const view = !state.settings.extraViews && (state.view === "kanban" || state.view === "timeline") ? "list" : state.view;
-  const fullHeight = taskSection && view !== "list";
+  const fullHeight = (taskSection && view !== "list") || state.section.kind === "notes";
 
   return (
     <div className="relative z-10 flex h-full">
