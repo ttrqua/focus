@@ -69,30 +69,37 @@ function Shell() {
     return () => clearInterval(timer);
   }, []);
 
-  // Первый запуск после обновления: докачиваем модель Whisper и CUDA в %LOCALAPPDATA%.
+  // Первый запуск после обновления или смена модели: докачиваем Whisper и CUDA.
   useEffect(() => {
     if (!isDesktop) return;
     let unlisten: (() => void) | undefined;
+    let cancelled = false;
 
     (async () => {
-      unlisten = await listen<AssetsProgress>("assets:progress", (e) => {
-        if (e.payload.phase === "done") setAssets(null);
-        else setAssets(e.payload);
-      });
-
       try {
-        await invoke<string>("ensure_assets");
+        const off = await listen<AssetsProgress>("assets:progress", (e) => {
+          if (cancelled) return;
+          if (e.payload.phase === "done") setAssets(null);
+          else setAssets(e.payload);
+        });
+        if (cancelled) { off(); return; }
+        unlisten = off;
+
+        await invoke<string>("ensure_assets", { model: state.settings.whisperModel });
       } catch (err) {
         console.error("assets:", err);
-        setAssets(null);
-        api.toast("Не удалось загрузить Whisper — голос может не работать", "danger");
+        if (!cancelled) {
+          setAssets(null);
+          api.toast("Не удалось загрузить Whisper — голос может не работать", "danger");
+        }
       }
     })();
 
     return () => {
+      cancelled = true;
       unlisten?.();
     };
-  }, [api]);
+  }, [api, state.settings.whisperModel]);
 
   // Горячие клавиши
   useEffect(() => {
@@ -131,7 +138,7 @@ function Shell() {
     if (isDesktop) syncReminders(state);
   }, [state.tasks, state.settings.notifications, state.pomo.running, state.pomo.endsAt]);
 
-  // Глобальная клавиша и пункт меню в трее
+  // Глобальная клавиша и пункт меню в трее: Rust присылает событие "fokus:quick".
   useEffect(() => {
     const quick = () =>
       dispatch({
@@ -139,11 +146,54 @@ function Shell() {
         patch: { paletteOpen: false, voiceOpen: false, focusMode: false, editor: null, selectedTaskId: "new" },
       });
     window.addEventListener("fokus:quick", quick);
-    return () => window.removeEventListener("fokus:quick", quick);
+    let off: (() => void) | undefined;
+    let cancelled = false;
+    if (isDesktop) {
+      void listen("fokus:quick", quick)
+        .then((un) => { if (cancelled) un(); else off = un; })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener("fokus:quick", quick);
+      off?.();
+    };
   }, [dispatch]);
 
   // Wake word (свободные руки). Не запускаем, пока докачиваются ассеты.
   const wakeRef = useRef<WakeWordListener | null>(null);
+
+  // Трей/уведомления: «Добавить из буфера обмена» и кнопки действий в напоминаниях.
+  useEffect(() => {
+    const handleClip = (text: unknown) => api.captureFromText(typeof text === "string" ? text : "");
+    const handleNotify = (payload: unknown) => {
+      const p = payload as { action?: unknown; taskId?: unknown } | null;
+      if (typeof p?.action !== "string") return;
+      api.handleNotificationAction(p.action, typeof p.taskId === "string" ? p.taskId : null);
+    };
+    const onClip = (e: Event) => handleClip((e as CustomEvent).detail);
+    const onNotify = (e: Event) => handleNotify((e as CustomEvent).detail);
+    window.addEventListener("fokus:clipboard", onClip);
+    window.addEventListener("fokus:notify-action", onNotify);
+    let offClip: (() => void) | undefined;
+    let offNotify: (() => void) | undefined;
+    let cancelled = false;
+    if (isDesktop) {
+      void listen<string>("fokus:clipboard", (e) => handleClip(e.payload))
+        .then((un) => { if (cancelled) un(); else offClip = un; })
+        .catch(() => {});
+      void listen<{ action: string; taskId?: string | null }>("fokus:notify-action", (e) => handleNotify(e.payload))
+        .then((un) => { if (cancelled) un(); else offNotify = un; })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener("fokus:clipboard", onClip);
+      window.removeEventListener("fokus:notify-action", onNotify);
+      offClip?.();
+      offNotify?.();
+    };
+  }, [api]);
 
   useEffect(() => {
     if (!isDesktop || !state.settings.handsFree || state.voiceOpen || assets !== null) {
@@ -155,6 +205,7 @@ function Shell() {
     if (!wakeRef.current) {
       wakeRef.current = new WakeWordListener({
         lang: state.settings.whisperLang,
+        model: state.settings.whisperModel,
         silenceMs: state.settings.wakeSilenceSec * 1000,
         onCommand: (text) => {
           void api.handleVoiceCommand(text);
@@ -180,6 +231,7 @@ function Shell() {
     isDesktop,
     state.settings.handsFree,
     state.settings.whisperLang,
+    state.settings.whisperModel,
     state.settings.wakeSilenceSec,
     state.voiceOpen,
     assets,
@@ -292,6 +344,7 @@ function Shell() {
               {upd.phase === "downloading" && `Скачиваю v${upd.version ?? ""}…`}
               {upd.phase === "installing" && "Устанавливаю…"}
               {upd.phase === "done" && "Перезапуск…"}
+              {upd.phase === "error" && "Ошибка обновления"}
             </span>
             {upd.phase === "downloading" && <span className="font-mono">{upd.percent ?? 0}%</span>}
           </div>
@@ -304,11 +357,18 @@ function Shell() {
                     ? `${upd.percent ?? 0}%`
                     : upd.phase === "installing" || upd.phase === "done"
                     ? "100%"
+                    : upd.phase === "error"
+                    ? "100%"
                     : "15%",
-                background: "var(--accent)",
+                background: upd.phase === "error" ? "var(--danger)" : "var(--accent)",
               }}
             />
           </div>
+          {upd.phase === "error" && upd.error && (
+            <div className="mt-1 truncate text-[11px]" style={{ color: "var(--danger)" }} title={upd.error}>
+              {upd.error}
+            </div>
+          )}
         </div>
       )}
 

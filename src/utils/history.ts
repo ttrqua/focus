@@ -1,4 +1,4 @@
-import type { AppState, FocusSession, Project, Task } from "../types";
+import type { AppState, FocusSession, Note, Project, Task } from "../types";
 
 export interface HistoryEntry {
   at: number;
@@ -7,10 +7,11 @@ export interface HistoryEntry {
   tasks: [string, Task | null][];
   projects?: Project[];
   sessions?: FocusSession[];
+  notes?: Note[];
 }
 
 export function record(prev: AppState, next: AppState, key: string): AppState {
-  if (prev.tasks === next.tasks && prev.projects === next.projects) return next;
+  if (prev.tasks === next.tasks && prev.projects === next.projects && prev.notes === next.notes) return next;
   const last = prev.history[prev.history.length - 1];
   // набор текста в редакторе — один шаг отмены, а не по букве
   if (last && key.startsWith("edit:") && last.key === key && Date.now() - last.at < 1500) {
@@ -28,6 +29,7 @@ export function record(prev: AppState, next: AppState, key: string): AppState {
     at: Date.now(), key, tasks,
     projects: prev.projects !== next.projects ? prev.projects : undefined,
     sessions: prev.sessions !== next.sessions ? prev.sessions : undefined,
+    notes: prev.notes !== next.notes ? prev.notes : undefined,
   };
   return { ...next, history: [...prev.history.slice(-49), entry] };
 }
@@ -49,6 +51,7 @@ export function undo(state: AppState): AppState {
     ...state, tasks,
     projects: entry.projects ?? state.projects,
     sessions: entry.sessions ?? state.sessions,
+    notes: entry.notes ?? state.notes,
     history: state.history.slice(0, -1),
     selection: [], selectedTaskId: null,
   };

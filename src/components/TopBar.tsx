@@ -1,7 +1,8 @@
 import React, { useMemo } from "react";
-import { Menu, Search, Mic, Sun, Moon, Volume2, VolumeX, Plus, List, SquareKanban, CalendarDays, GanttChart, Eye, EyeOff, ArrowUpDown, Command } from "lucide-react";
+import { Menu, Search, Mic, Sun, Moon, Volume2, VolumeX, Plus, List, SquareKanban, CalendarDays, GanttChart, Eye, EyeOff, ArrowUpDown, Command, Filter } from "lucide-react";
 import { useStore } from "../store";
-import type { SortMode, ViewMode } from "../types";
+import type { SortMode, Status, ViewMode } from "../types";
+import { STATUS_META, STATUS_ORDER } from "../types";
 import { Kbd } from "./ui";
 
 const VIEWS: { id: ViewMode; icon: React.ReactNode; label: string }[] = [
@@ -48,7 +49,7 @@ export default function TopBar() {
   }, [sec]);
 
   const taskSection = isTaskSection(sec.kind);
-  const newTask = () => dispatch({ type: "ui", patch: { selectedTaskId: "new" } });
+  const newTask = () => dispatch({ type: "ui", patch: { selectedTaskId: "new", capture: null } });
 
   return (
     <header className="relative z-30 flex-none border-b px-4 pb-3 pt-4 lg:px-7" style={{ borderColor: "var(--line)", background: "color-mix(in srgb, var(--bg) 82%, transparent)", backdropFilter: "blur(10px)" }}>
@@ -118,6 +119,19 @@ export default function TopBar() {
                 <span>{v.label}</span>
               </button>
             ))}
+          </div>
+          <div className="relative">
+            <Filter size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: state.statusFilter ? "var(--accent-text)" : "var(--faint)" }} />
+            <select
+              className="input !h-10 !pl-7 text-[13.5px]"
+              value={state.statusFilter ?? ""}
+              onChange={(e) => dispatch({ type: "ui", patch: { statusFilter: (e.target.value || null) as Status | null } })}
+              title="Фильтр по статусу"
+              style={state.statusFilter ? { borderColor: "color-mix(in srgb, var(--accent) 45%, transparent)", color: "var(--accent-text)" } : undefined}
+            >
+              <option value="">Все статусы</option>
+              {STATUS_ORDER.map((s) => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
+            </select>
           </div>
           <div className="relative">
             <ArrowUpDown size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: "var(--faint)" }} />

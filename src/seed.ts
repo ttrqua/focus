@@ -116,6 +116,6 @@ export const DEFAULT_SETTINGS: AppState["settings"] = {
   theme: "light", accent: "blue", sound: true, notifications: true,
   whisperModel: "base", whisperLang: "ru", voiceFallback: true,
   focusMin: 25, breakMin: 5, longBreakMin: 15, cyclesBeforeLong: 4,
-  autoBackup: true, backupEveryH: 24, weekStart: 1, extraViews: false, gamification: false, handsFree: false,
+  autoBackup: true, backupEveryH: 24, backupKeep: 20, weekStart: 1, extraViews: false, gamification: false, handsFree: false,
   wakeSilenceSec: 5,
 };

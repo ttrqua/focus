@@ -1,7 +1,7 @@
-import { useMemo } from "react";
-import { Flame, CheckCircle2, Timer, Trophy, Flag, Zap, Medal, Crown, Brain, Sunrise, Moon, Rocket, Lock } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Flame, CheckCircle2, Timer, Trophy, Flag, Zap, Medal, Crown, Brain, Sunrise, Moon, Rocket, Lock, AlertTriangle, History } from "lucide-react";
 import { useStore } from "../store";
-import { buildDaily, computeStreak, achStats, ACHIEVEMENTS } from "../utils/analytics";
+import { buildDaily, computeStreak, achStats, ACHIEVEMENTS, buildPeriodReport, type ReportPeriod } from "../utils/analytics";
 import { fmtDate, fmtMin, relTime, startOfDay } from "../utils/date";
 import { Bar } from "../components/ui";
 
@@ -22,6 +22,12 @@ export default function AnalyticsView() {
   const daily = useMemo(() => buildDaily(state.tasks, state.sessions, 112), [state.tasks, state.sessions]);
   const stats = useMemo(() => achStats(state.tasks, state.sessions, daily), [state.tasks, state.sessions, daily]);
   const streak = useMemo(() => computeStreak(state.tasks), [state.tasks]);
+  const [period, setPeriod] = useState<ReportPeriod>("today");
+  const report = useMemo(
+    () => buildPeriodReport(state.tasks, state.sessions, state.projects, period),
+    [state.tasks, state.sessions, state.projects, period]
+  );
+  const reportMax = Math.max(1, ...report.byProject.map((p) => p.minutes));
 
   const today = startOfDay(Date.now());
   const week = daily.slice(-7);
@@ -85,6 +91,96 @@ export default function AnalyticsView() {
         <StatCard icon={<CheckCircle2 size={15} />} label="Сегодня" value={`${todayStat?.done ?? 0}`} sub={`${weekDone} за неделю · ${stats.doneTotal} всего`} color="var(--ok)" />
         <StatCard icon={<Timer size={15} />} label="Фокус" value={`${Math.round(weekFocus / 60 * 10) / 10} ч`} sub={`${stats.focusSessions} pomodoro-сессий всего`} color="var(--p3)" />
         {state.settings.gamification && <StatCard icon={<Trophy size={15} />} label="Достижения" value={`${Object.keys(state.unlocked).length}/${ACHIEVEMENTS.length}`} sub="открыто наград" color="var(--accent-text)" />}
+      </div>
+
+      {/* Отчёт за день/неделю: сделано, просрочено, время по проектам, топ переносов */}
+      <div className="card p-5 anim-rise">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div>
+            <div className="font-display text-[14.5px] font-bold">Отчёт · {period === "today" ? "сегодня" : "7 дней"}</div>
+            <div className="text-[12.5px]" style={{ color: "var(--muted)" }}>
+              {fmtDate(report.from)} — {fmtDate(report.to)}
+            </div>
+          </div>
+          <div className="ml-auto flex rounded-lg border p-[3px]" style={{ borderColor: "var(--line)" }}>
+            {(["today", "week"] as ReportPeriod[]).map((p) => (
+              <button key={p} className="rounded-md px-3 py-1 text-[12.5px] font-semibold transition-all"
+                style={period === p ? { background: "var(--accent)", color: "var(--accent-ink)" } : { color: "var(--muted)" }}
+                onClick={() => setPeriod(p)}>
+                {p === "today" ? "День" : "Неделя"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-xl p-3.5" style={{ background: "color-mix(in srgb, var(--ok) 8%, var(--bg-3))" }}>
+            <div className="flex items-center gap-1.5 label" style={{ color: "var(--ok)" }}><CheckCircle2 size={12} />Сделано</div>
+            <div className="mt-1 font-display text-[24px] font-bold leading-none" style={{ color: "var(--ok)" }}>{report.done}</div>
+            <div className="mt-1 text-[12px]" style={{ color: "var(--muted)" }}>задач завершено</div>
+          </div>
+          <div className="rounded-xl p-3.5" style={{ background: report.overdue ? "color-mix(in srgb, var(--danger) 9%, var(--bg-3))" : "var(--bg-3)" }}>
+            <div className="flex items-center gap-1.5 label" style={{ color: report.overdue ? "var(--danger)" : "var(--faint)" }}><AlertTriangle size={12} />Просрочено</div>
+            <div className="mt-1 font-display text-[24px] font-bold leading-none" style={{ color: report.overdue ? "var(--danger)" : "var(--text)" }}>{report.overdue}</div>
+            <div className="mt-1 text-[12px]" style={{ color: "var(--muted)" }}>активных с истёкшим сроком</div>
+          </div>
+          <div className="rounded-xl p-3.5" style={{ background: "var(--bg-3)" }}>
+            <div className="flex items-center gap-1.5 label" style={{ color: "var(--p3)" }}><Timer size={12} />Помодоро</div>
+            <div className="mt-1 font-display text-[24px] font-bold leading-none" style={{ color: "var(--p3)" }}>{fmtMin(report.focusMin)}</div>
+            <div className="mt-1 text-[12px]" style={{ color: "var(--muted)" }}>фокус-сессии за период</div>
+          </div>
+          <div className="rounded-xl p-3.5" style={{ background: "var(--bg-3)" }}>
+            <div className="flex items-center gap-1.5 label" style={{ color: "var(--p1)" }}><History size={12} />Трекинг</div>
+            <div className="mt-1 font-display text-[24px] font-bold leading-none" style={{ color: "var(--p1)" }}>{fmtMin(report.trackedMin)}</div>
+            <div className="mt-1 text-[12px]" style={{ color: "var(--muted)" }}>учтено таймером задач</div>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-5 lg:grid-cols-2">
+          <div>
+            <div className="label mb-2">Куда ушло время</div>
+            {report.byProject.length === 0 ? (
+              <div className="rounded-lg border border-dashed px-3 py-4 text-center text-[12.5px]" style={{ borderColor: "var(--line)", color: "var(--faint)" }}>
+                За этот период время ещё не учитывалось
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {report.byProject.slice(0, 6).map((p) => (
+                  <div key={p.id ?? "none"} className="flex items-center gap-2.5">
+                    <span className="h-2.5 w-2.5 flex-none rounded-[4px]" style={{ background: p.color }} />
+                    <span className="w-[110px] flex-none truncate text-[13px]" title={p.name}>{p.name}</span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-full" style={{ background: "var(--bg-3)" }}>
+                      <div className="h-full rounded-full" style={{ width: `${Math.max(3, (p.minutes / reportMax) * 100)}%`, background: p.color }} />
+                    </div>
+                    <span className="w-[58px] flex-none text-right font-mono text-[12px]" style={{ color: "var(--muted)" }}>{fmtMin(p.minutes)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <div className="label mb-2">Чаще всего переносились</div>
+            {report.topRescheduled.length === 0 ? (
+              <div className="rounded-lg border border-dashed px-3 py-4 text-center text-[12.5px]" style={{ borderColor: "var(--line)", color: "var(--faint)" }}>
+                Переносов срока пока не было — так держать
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {report.topRescheduled.map((t, i) => (
+                  <button key={t.id} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-3)]"
+                    onClick={() => dispatch({ type: "ui", patch: { selectedTaskId: t.id } })}>
+                    <span className="grid h-5 w-5 flex-none place-items-center rounded-md font-mono text-[11px] font-bold"
+                      style={{ background: i === 0 ? "color-mix(in srgb, var(--p2) 18%, transparent)" : "var(--bg-3)", color: i === 0 ? "var(--p2)" : "var(--faint)" }}>
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px]">{t.title}</span>
+                    <span className="chip flex-none" style={{ background: "color-mix(in srgb, var(--p2) 13%, transparent)", color: "var(--p2)" }}>× {t.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {state.settings.gamification && <div className="card p-5 anim-rise">

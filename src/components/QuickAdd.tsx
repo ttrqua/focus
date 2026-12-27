@@ -12,24 +12,25 @@ export default function QuickAdd({ inputRef }: { inputRef: React.RefObject<HTMLI
   const { dispatch, api } = useStore();
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
+  const [busy, setBusy] = useState(false);
   const localRef = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? localRef;
 
   const parsed = useMemo(() => (text.trim() ? parseTask(text) : null), [text]);
   const command = useMemo(() => (text.trim() ? parseCommand(text) : null), [text]);
 
-  const submit = () => {
+  const submit = async () => {
     const t = text.trim();
-    if (!t) return;
-    if (command) {
-      dispatch({ type: "ui", patch: { lastVoiceText: t } });
-      api.runCommand(command);
-    } else if (parsed) {
-      const task = api.addParsed(parsed);
-      api.toast(`Добавлено: ${task.title}`, "ok");
-      playClick();
+    if (!t || busy) return;
+    setBusy(true);
+    try {
+      // Единый маршрут: команды → NLU → задача (как у микрофона и wake word).
+      const r = await api.handleVoiceText(t);
+      if (r.kind === "task") playClick();
+      setText("");
+    } finally {
+      setBusy(false);
     }
-    setText("");
   };
 
   const chips: React.ReactNode[] = [];
@@ -79,11 +80,11 @@ export default function QuickAdd({ inputRef }: { inputRef: React.RefObject<HTMLI
           onChange={(e) => setText(e.target.value)}
           onFocus={() => setFocused(true)}
           onBlur={() => setTimeout(() => setFocused(false), 150)}
-          onKeyDown={(e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") { setText(""); (e.target as HTMLInputElement).blur(); } }}
+          onKeyDown={(e) => { if (e.key === "Enter") void submit(); if (e.key === "Escape") { setText(""); (e.target as HTMLInputElement).blur(); } }}
         />
         <button className="icon-btn !h-8 !w-8" title="Голосом" onClick={() => dispatch({ type: "ui", patch: { voiceOpen: true } })}><Mic size={14} /></button>
-        <button className="btn btn-accent !h-8 !px-3 !text-[13.5px]" onClick={submit} disabled={!text.trim()} style={!text.trim() ? { opacity: 0.4 } : undefined}>
-          {command ? "Выполнить" : "Добавить"}
+        <button className="btn btn-accent !h-8 !px-3 !text-[13.5px]" onClick={() => void submit()} disabled={!text.trim() || busy} style={!text.trim() || busy ? { opacity: 0.4 } : undefined}>
+          {busy ? "…" : command ? "Выполнить" : "Добавить"}
           <CornerDownLeft size={11} />
         </button>
       </div>

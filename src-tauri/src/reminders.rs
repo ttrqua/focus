@@ -1,10 +1,13 @@
 //! Планировщик уведомлений. Интерфейс присылает список будущих напоминаний,
 //! поток Rust показывает их независимо от того, видно ли окно.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
+
+/// Сколько хранить отметки о сработавших напоминаниях.
+const KEEP_FIRED_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
 
 #[derive(Clone, serde::Deserialize)]
 pub struct Reminder {
@@ -13,6 +16,9 @@ pub struct Reminder {
     at: f64,
     title: String,
     body: String,
+    /// Задача, к которой относится напоминание (для кнопок в уведомлении).
+    #[serde(default)]
+    task_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -28,11 +34,17 @@ fn fired_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| d.join("fired.json"))
 }
 
+/// Ключ срабатывания: одна и та же задача с перенесённым сроком — это новое напоминание.
+fn fire_key(r: &Reminder) -> String {
+    format!("{}@{}", r.id, r.at as i64)
+}
+
 pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
         let path = fired_path(&app);
         // Уже показанные напоминания не повторяются после перезапуска.
-        let mut fired: HashSet<String> = path
+        // Старый формат (массив строк без времени) безопасно игнорируется.
+        let mut fired: HashMap<String, f64> = path
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -49,10 +61,17 @@ pub fn spawn(app: AppHandle) {
             };
             let mut changed = false;
             for r in due {
-                if fired.insert(r.id.clone()) {
-                    crate::notify(&app, &r.title, &r.body);
+                let key = fire_key(&r);
+                if !fired.contains_key(&key) {
+                    fired.insert(key, r.at);
+                    crate::notify_task(&app, &r.title, &r.body, r.task_id.as_deref());
                     changed = true;
                 }
+            }
+            let before = fired.len();
+            fired.retain(|_, at| now - *at <= KEEP_FIRED_MS);
+            if fired.len() != before {
+                changed = true;
             }
             if let (true, Some(p)) = (changed, path.as_ref()) {
                 if let Some(dir) = p.parent() {
@@ -64,4 +83,31 @@ pub fn spawn(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reminder(id: &str, at: f64) -> Reminder {
+        Reminder {
+            id: id.into(),
+            at,
+            title: "t".into(),
+            body: "b".into(),
+            task_id: None,
+        }
+    }
+
+    #[test]
+    fn moved_due_date_gets_new_key() {
+        assert_ne!(
+            fire_key(&reminder("task-1", 1_000.0)),
+            fire_key(&reminder("task-1", 2_000.0))
+        );
+        assert_eq!(
+            fire_key(&reminder("task-1", 1_000.0)),
+            fire_key(&reminder("task-1", 1_000.9))
+        );
+    }
 }

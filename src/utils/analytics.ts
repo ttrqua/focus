@@ -1,5 +1,5 @@
-import type { FocusSession, Task } from "../types";
-import { dayKey, startOfDay, DAY } from "./date";
+import type { FocusSession, Project, Task } from "../types";
+import { dayKey, startOfDay, fmtTime, DAY } from "./date";
 
 export interface DayStat {
   key: string;
@@ -64,6 +64,136 @@ export function achStats(tasks: Task[], sessions: FocusSession[], daily: DayStat
     weekendDone: done.filter((t) => t.completedAt && [0, 6].includes(new Date(t.completedAt).getDay())).length,
     projectsUsed: new Set(done.map((t) => t.projectId).filter(Boolean)).size,
   };
+}
+
+export type ReportPeriod = "today" | "week";
+
+export interface ReportProjectTime {
+  id: string | null;
+  name: string;
+  color: string;
+  minutes: number;
+}
+
+export interface ReportRescheduled {
+  id: string;
+  title: string;
+  count: number;
+}
+
+export interface PeriodReport {
+  period: ReportPeriod;
+  from: number;
+  to: number;
+  /** Завершено задач за период (по completedAt). */
+  done: number;
+  /** Активные задачи с истёкшим дедлайном на момент отчёта. */
+  overdue: number;
+  /** Минуты помодоро-сессий за период. */
+  focusMin: number;
+  /** Минуты трекинга (записи таймера), попавшие в период. */
+  trackedMin: number;
+  totalMin: number;
+  byProject: ReportProjectTime[];
+  /** Топ задач, которые чаще всего переносились (Task.rescheduleCount). */
+  topRescheduled: ReportRescheduled[];
+}
+
+/** Отчёт за сегодня или последние 7 дней: сделано, просрочено, куда ушло время, топ переносов. */
+export function buildPeriodReport(
+  tasks: Task[],
+  sessions: FocusSession[],
+  projects: Project[],
+  period: ReportPeriod,
+  now = Date.now()
+): PeriodReport {
+  const to = now;
+  const from = period === "today" ? startOfDay(now) : startOfDay(now) - 6 * DAY;
+  const alive = tasks.filter((t) => !t.deletedAt);
+  const done = alive.filter((t) => t.status === "done" && t.completedAt !== null && t.completedAt >= from && t.completedAt <= to).length;
+  const overdue = alive.filter((t) => !t.archived && t.status !== "done" && t.due !== null && t.due < to).length;
+
+  const perProject = new Map<string | null, number>();
+  const addTime = (projectId: string | null, minutes: number) => {
+    if (minutes <= 0) return;
+    perProject.set(projectId, (perProject.get(projectId) ?? 0) + minutes);
+  };
+
+  let trackedMin = 0;
+  for (const t of alive) {
+    const projectId = t.projectId ?? null;
+    for (const e of t.entries) {
+      const end = e.end ?? to;
+      const s = Math.max(e.start, from);
+      const f = Math.min(end, to);
+      if (f > s) {
+        const m = (f - s) / 60_000;
+        trackedMin += m;
+        addTime(projectId, m);
+      }
+    }
+  }
+
+  let focusMin = 0;
+  const projectByTask = new Map(alive.map((t) => [t.id, t.projectId ?? null] as const));
+  for (const s of sessions) {
+    if (s.kind !== "focus" || s.start < from || s.start > to) continue;
+    focusMin += s.minutes;
+    addTime((s.taskId && projectByTask.get(s.taskId)) || null, s.minutes);
+  }
+
+  const byProject: ReportProjectTime[] = [...perProject.entries()]
+    .map(([id, minutes]) => {
+      const p = id ? projects.find((x) => x.id === id) : undefined;
+      return { id, name: p?.name ?? "Без проекта", color: p?.color ?? "#8b93a7", minutes: Math.round(minutes) };
+    })
+    .filter((x) => x.minutes > 0)
+    .sort((a, b) => b.minutes - a.minutes);
+
+  const topRescheduled: ReportRescheduled[] = alive
+    .filter((t) => (t.rescheduleCount ?? 0) > 0)
+    .sort((a, b) => (b.rescheduleCount ?? 0) - (a.rescheduleCount ?? 0) || a.priority - b.priority)
+    .slice(0, 5)
+    .map((t) => ({ id: t.id, title: t.title, count: t.rescheduleCount ?? 0 }));
+
+  return {
+    period, from, to, done, overdue,
+    focusMin: Math.round(focusMin), trackedMin: Math.round(trackedMin),
+    totalMin: Math.round(focusMin + trackedMin), byProject, topRescheduled,
+  };
+}
+
+/** Короткий дайджест на сегодня для голосовой команды «Что у меня на сегодня?». */
+export function buildDigest(tasks: Task[], now = Date.now()): string {
+  const start = startOfDay(now);
+  const end = start + DAY;
+  const alive = tasks.filter((t) => !t.deletedAt && !t.archived);
+  const active = alive.filter((t) => t.status !== "done");
+  const today = active
+    .filter((t) => t.due !== null && t.due >= start && t.due < end)
+    .sort((a, b) => (a.due ?? 0) - (b.due ?? 0) || a.priority - b.priority);
+  const overdue = active
+    .filter((t) => t.due !== null && t.due < start)
+    .sort((a, b) => (a.due ?? 0) - (b.due ?? 0) || a.priority - b.priority);
+  const doneToday = alive.filter((t) => t.status === "done" && t.completedAt !== null && t.completedAt >= start && t.completedAt < end);
+
+  const count = (n: number) => `${n} ${n === 1 ? "задача" : n >= 2 && n <= 4 ? "задачи" : "задач"}`;
+  if (today.length === 0 && overdue.length === 0) {
+    return `На сегодня активных задач нет — свободный день. Выполнено сегодня: ${doneToday.length}.`;
+  }
+  const head = today.length === 0
+    ? "На сегодня задач с дедлайном нет."
+    : `Сегодня: ${count(today.length)}${overdue.length ? `, просрочено ${overdue.length}` : ""}.`;
+  const fmt = (t: Task) => `${t.due && t.hasTime ? fmtTime(t.due) + " — " : ""}${t.title}`;
+  const parts = [head];
+  if (today.length) {
+    parts.push(`Ближайшие: ${today.slice(0, 3).map(fmt).join("; ")}${today.length > 3 ? ` и ещё ${today.length - 3}` : ""}.`);
+  }
+  if (overdue.length) {
+    parts.push(`Просрочено: ${overdue.slice(0, 2).map((t) => t.title).join("; ")}${overdue.length > 2 ? ` и ещё ${overdue.length - 2}` : ""}.`);
+  }
+  parts.push(`Выполнено сегодня: ${doneToday.length}.`);
+  return parts.join(" ");
 }
 
 export interface AchievementDef {

@@ -3,17 +3,19 @@ import { JSDOM } from "jsdom";
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://localhost/", pretendToBeVisual: true });
 const g = globalThis as Record<string, unknown>;
-g.window = dom.window;
-g.location = dom.window.location;
-g.document = dom.window.document;
-g.navigator = dom.window.navigator;
-g.localStorage = dom.window.localStorage;
-g.HTMLElement = dom.window.HTMLElement;
-g.Element = dom.window.Element;
-g.Node = dom.window.Node;
-g.Event = dom.window.Event;
-g.KeyboardEvent = dom.window.KeyboardEvent;
-g.MouseEvent = dom.window.MouseEvent;
+const define = (key: string, value: unknown) =>
+  Object.defineProperty(g, key, { value, configurable: true, writable: true });
+define("window", dom.window);
+define("location", dom.window.location);
+define("document", dom.window.document);
+define("navigator", dom.window.navigator);
+define("localStorage", dom.window.localStorage);
+define("HTMLElement", dom.window.HTMLElement);
+define("Element", dom.window.Element);
+define("Node", dom.window.Node);
+define("Event", dom.window.Event);
+define("KeyboardEvent", dom.window.KeyboardEvent);
+define("MouseEvent", dom.window.MouseEvent);
 g.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
 g.requestAnimationFrame = (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 16);
 g.cancelAnimationFrame = clearTimeout;
@@ -49,6 +51,13 @@ async function main() {
     await act(async () => {
       setter?.call(input, value);
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+  };
+  const setSelect = async (select: Element, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(select, value);
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     });
   };
 
@@ -95,7 +104,7 @@ async function main() {
   await click(doc.querySelectorAll('[role="switch"]')[1], "достижения");
   await click(byText("button", "Все задачи"), "все задачи");
   await click(byText("button", "Доска"), "доска");
-  ok(text().includes("Ревью") && text().includes("Перетащите сюда") === false || text().includes("К работе"), "канбан-колонки");
+  ok(doc.querySelectorAll(".kanban-col").length === 6 && ["К работе", "В работе", "Ревью", "Ждёт", "Заблокировано", "Готово"].every((l) => text().includes(l)), "канбан: 6 колонок, включая Ждёт и Заблокировано");
   await click(byText("button", "Календарь"), "календарь");
   ok(doc.querySelectorAll(".cal-day").length === 42, "42 ячейки календаря");
   await click(byText("button", "Таймлайн"), "таймлайн");
@@ -224,7 +233,11 @@ async function main() {
   await click(byText("button", "Создать бэкап сейчас"), "копия"); await wait();
   const count = stored().tasks.length;
   const repeats = stored().tasks.filter((t: { recurrence: unknown }) => t.recurrence).length;
+  const origConfirm = dom.window.confirm;
+  dom.window.confirm = () => true;
   await click(byText("button", "Восстановить"), "восстановить"); await wait();
+  dom.window.confirm = origConfirm;
+  ok(text().includes("Копия восстановлена"), "восстановление подтверждено");
   ok(stored().tasks.length === count, "без дублей", [count, stored().tasks.length]);
   ok(stored().tasks.filter((t: { recurrence: unknown }) => t.recurrence).length === repeats && repeats > 0, "повторы сохранены");
 
@@ -235,6 +248,181 @@ async function main() {
   console.log("Убрать примеры:");
   await click(byText("button", "Настройки"), "настройки"); await click([...doc.querySelectorAll("button")].find((b) => b.textContent === "Убрать"), "убрать"); await wait();
   ok(!!find("Альфа") && !find("Подготовить релиз"), "свои задачи остались");
+
+  console.log("Новые статусы и фильтр:");
+  await click(byText("button", "Все задачи"), "все задачи"); await wait();
+  {
+    const betaBefore = stored().tasks.find((t: { title: string }) => t.title === "Бета");
+    ok(betaBefore?.status === "todo", "Бета пока к выполнению", betaBefore?.status);
+    await click(byText(".card", "Бета"), "открыть Бету");
+    await click([...doc.querySelectorAll("aside button")].find((b) => b.textContent === "Ждёт"), "статус Ждёт");
+    await wait();
+    ok(stored().tasks.find((t: { title: string }) => t.title === "Бета").status === "waiting", "статус Ждёт сохранён");
+    await click([...doc.querySelectorAll("aside button")].find((b) => b.textContent === "Заблокировано"), "статус Заблокировано");
+    await wait();
+    const beta = stored().tasks.find((t: { title: string }) => t.title === "Бета");
+    ok(beta.status === "blocked" && beta.completedAt === null, "статус Заблокировано сохранён и не считается выполнением", beta);
+    await key("Escape");
+    const filter = doc.querySelector('select[title="Фильтр по статусу"]')!;
+    await setSelect(filter, "blocked"); await wait();
+    ok(text().includes("Статус: Заблокировано"), "чип активного фильтра статуса");
+    ok(!!byText(".card", "Бета") && !byText(".card", "Альфа"), "фильтр оставляет только заблокированные задачи");
+    await click(doc.querySelector('button[title="Сбросить фильтр статуса"]'), "сбросить фильтр"); await wait();
+    ok(!!byText(".card", "Альфа") && !text().includes("Статус: Заблокировано"), "фильтр статуса сброшен");
+  }
+
+  console.log("Отчёт за день и неделю:");
+  await click(byText("button", "Сегодня"), "сегодня"); await wait();
+  {
+    await add("Отчёт сделано"); await wait();
+    await click(byText(".card", "Отчёт сделано")?.querySelector(".task-check"), "выполнить для отчёта"); await wait();
+    ok(find("Отчёт сделано").status === "done", "задача выполнена сегодня");
+
+    await add("Отчёт просрочено"); await wait();
+    await click(byText(".card", "Отчёт просрочено"), "открыть просроченную"); await wait();
+    const dateInput = doc.querySelector('aside input[type="date"]') as HTMLInputElement;
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const ymd = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+    const dateSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      dateSetter?.call(dateInput, ymd);
+      dateInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      dateInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await wait();
+    await key("Escape"); await wait();
+    const overdue = find("Отчёт просрочено");
+    ok(overdue.due !== null && new Date(overdue.due).getDate() === yesterday.getDate(), "срок перенесён на вчера", overdue.due && new Date(overdue.due).toString());
+
+    await add("Отчёт перенос"); await wait();
+    await click(byText("button", "Все задачи"), "все задачи"); await wait();
+    await click(byText(".card", "Отчёт перенос")?.querySelector('button[title="Перенести"]'), "меню переноса отчётной задачи");
+    await click(byText("button", "Завтра"), "перенести на завтра"); await wait();
+    const moved = find("Отчёт перенос");
+    ok(moved.rescheduleCount === 1 && new Date(moved.due).getDate() === new Date(Date.now() + 86_400_000).getDate(), "перенос на завтра учтён", moved);
+
+    await click(byText("button", "Аналитика"), "аналитика"); await wait();
+    const reportText = () => {
+      const c = [...doc.querySelectorAll(".card")].find((x) => (x.textContent ?? "").includes("Отчёт ·"));
+      return c?.textContent ?? "";
+    };
+    ok(reportText().includes("Отчёт · сегодня"), "отчёт за сегодня открыт", reportText().slice(0, 80));
+    ok(/Сделано\s*1\s*задач завершено/.test(reportText()), "отчёт: сделано 1", reportText());
+    ok(/Просрочено\s*1\s*активных/.test(reportText()), "отчёт: просрочено 1", reportText());
+    ok(reportText().includes("Куда ушло время") && reportText().includes("Чаще всего переносились"), "отчёт: блоки времени и переносов");
+    ok(reportText().includes("Отчёт перенос") && /×\s*1/.test(reportText()), "отчёт: самая переносимая задача с ×1");
+    await click(byText("button", "Неделя"), "неделя"); await wait();
+    ok(reportText().includes("Отчёт · 7 дней") && /Сделано\s*1\s*задач завершено/.test(reportText()), "отчёт за 7 дней", reportText().slice(0, 100));
+    await click(byText("button", "День"), "день"); await wait();
+  }
+
+  console.log("Захват из буфера:");
+  {
+    await click(byText("button", "Все задачи"), "все задачи"); await wait();
+    await act(async () => { dom.window.dispatchEvent(new dom.window.CustomEvent("fokus:clipboard", { detail: "Из буфера в проект Буфер завтра p1 #буфер" })); });
+    await wait();
+    const capTitle = doc.querySelector('aside textarea[placeholder^="Название задачи"]') as HTMLTextAreaElement | null;
+    ok(capTitle?.value === "Из буфера", "текст из буфера разобран и открыт в редакторе", capTitle?.value);
+    ok(text().includes("Из буфера:"), "тост захвата из буфера");
+    await act(async () => { capTitle!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await wait();
+    const fromClip = find("Из буфера");
+    const clipProject = stored().projects.find((p: { id: string }) => p.id === fromClip?.projectId);
+    ok(
+      !!fromClip && fromClip.priority === 1 && fromClip.tags.includes("буфер") && clipProject?.name === "Буфер" &&
+        new Date(fromClip.due).getDate() === new Date(Date.now() + 86_400_000).getDate(),
+      "задача из буфера сохранена с проектом, приоритетом, тегом и сроком",
+      { fromClip, clipProject }
+    );
+    ok(!doc.querySelector('aside textarea[placeholder^="Название задачи"]'), "редактор закрыт после создания");
+    await act(async () => { dom.window.dispatchEvent(new dom.window.CustomEvent("fokus:clipboard", { detail: "   " })); });
+    await wait();
+    ok(text().includes("Буфер обмена пуст или в нём нет текста"), "пустой буфер — тост");
+    ok(!doc.querySelector('aside textarea[placeholder^="Название задачи"]'), "пустой буфер не открывает редактор");
+  }
+
+  console.log("Импорт CSV и Things:");
+  await click(byText("button", "Настройки"), "настройки"); await wait();
+  {
+    const importFile = async (buttonName: string, name: string, content: string, type: string) => {
+      await click(byText("button", buttonName), buttonName);
+      const inp = doc.querySelector('input[type="file"]') as HTMLInputElement;
+      const file = new dom.window.File([content], name, { type });
+      Object.defineProperty(inp, "files", { value: [file], configurable: true });
+      await act(async () => { inp.dispatchEvent(new dom.window.Event("change", { bubbles: true })); await sleep(80); });
+      await wait();
+    };
+    const csv = "Title,Status,Priority,Due,Project,Tags,Notes,Estimate,Completed,Reschedule_count\nИмпорт CSV,Ждёт,P1,,Импорт-проект,обмен,Из таблицы,45,,2";
+    await importFile("Таблица CSV", "tasks.csv", csv, "text/csv");
+    const imported = find("Импорт CSV");
+    const importedProject = stored().projects.find((p: { id: string }) => p.id === imported?.projectId);
+    ok(
+      !!imported && imported.status === "waiting" && imported.priority === 1 && imported.estimateMin === 45 && imported.rescheduleCount === 2,
+      "CSV общего вида: статус, приоритет, оценка и счётчик переносов",
+      imported
+    );
+    ok(importedProject?.name === "Импорт-проект" && imported.tags.includes("обмен"), "CSV: проект и теги", importedProject);
+    ok(text().includes("Добавлено задач: 1"), "CSV: тост импорта");
+
+    const things = [
+      "Type,Title,Status,Project,Tags,Notes,Deadline,Checklist",
+      'To-Do,Импорт Things,open,Дом,семья,"Купить хлеб",2026-01-20,"- [ ] белый"',
+    ].join("\n");
+    await importFile("Things", "things.csv", things, "text/csv");
+    const fromThings = find("Импорт Things");
+    const thingsProject = stored().projects.find((p: { id: string }) => p.id === fromThings?.projectId);
+    ok(
+      !!fromThings && thingsProject?.name === "Дом" && fromThings.tags.includes("семья") &&
+        fromThings.notes.includes("Купить хлеб") && fromThings.notes.includes("- [ ] белый"),
+      "Things CSV: проект, теги, заметки и чек-лист",
+      { fromThings, thingsProject }
+    );
+    ok(text().includes("Добавлено задач: 1"), "Things: тост импорта");
+  }
+
+  console.log("Лимит копий и реальное восстановление:");
+  {
+    const keepSel = [...doc.querySelectorAll("select")].find((s) => [...(s as HTMLSelectElement).options].some((o) => o.textContent === "200 шт.")) as HTMLSelectElement | undefined;
+    ok(!!keepSel, "настройка «Хранить копий» найдена");
+    await setSelect(keepSel!, "5"); await wait();
+    ok(stored().settings.backupKeep === 5, "лимит копий = 5", stored().settings.backupKeep);
+    for (let i = 0; i < 7; i++) {
+      await click(byText("button", "Создать бэкап сейчас"), "копия " + (i + 1));
+      await wait();
+    }
+    const localBackups = JSON.parse(dom.window.localStorage.getItem("fokus-backups") ?? "[]");
+    ok(stored().backups.length === 5 && localBackups.length === 5, "в памяти и хранилище осталось 5 копий", [stored().backups.length, localBackups.length]);
+    ok(text().includes("Копии в памяти · 5 из 5"), "счётчик копий в интерфейсе");
+
+    await click(byText("button", "Все задачи"), "все задачи"); await wait();
+    await add("После копии"); await wait();
+    ok(!!find("После копии"), "задача после снимка добавлена");
+    await click(byText("button", "Настройки"), "настройки"); await wait();
+
+    const confirmBefore = dom.window.confirm;
+    let asks = 0;
+    dom.window.confirm = () => { asks++; return false; };
+    await click(byText("button", "Восстановить"), "восстановить с отказом"); await wait();
+    ok(asks === 1 && !!find("После копии"), "отказ в подтверждении не меняет задачи", asks);
+    dom.window.confirm = () => { asks++; return true; };
+    await click(byText("button", "Восстановить"), "восстановить с подтверждением"); await wait();
+    dom.window.confirm = confirmBefore;
+    ok(asks === 2 && !find("После копии"), "подтверждённое восстановление вернуло снимок", asks);
+    ok(text().includes("Копия восстановлена"), "тост восстановления");
+    ok(!!find("Импорт CSV") && !!find("Импорт Things"), "импортированные задачи сохранились в копии");
+  }
+
+  console.log("Подсказка о числе задач на сегодня:");
+  await click(byText("button", "Сегодня"), "сегодня"); await wait();
+  {
+    for (let i = 1; i <= 4; i++) { await add(`Дневное дело ${i}`); await wait(); }
+    ok(!text().includes("задача на сегодня"), "на 4 задачах подсказки нет");
+    await add("Дневное дело 5"); await wait();
+    ok(text().includes("Это уже 5-я задача на сегодня"), "на 5-й задаче — ненавязчивая подсказка");
+    await add("Дневное дело 6"); await wait();
+    ok(text().includes("Это уже 6-я задача на сегодня"), "на 6-й задаче счётчик равен 6");
+  }
 
   console.log("Переполнение хранилища:");
   const proto = Object.getPrototypeOf(dom.window.localStorage);

@@ -89,8 +89,9 @@ export default function CalendarView() {
                 const t = state.tasks.find((x) => x.id === id);
                 if (t && t.due) {
                   const old = new Date(t.due);
-                  dispatch({ type: "task/update", id, patch: { due: atTime(day, old.getHours(), old.getMinutes()) } });
-                  api.toast("Дедлайн перенесён", "ok");
+                  const due = atTime(day, old.getHours(), old.getMinutes());
+                  dispatch({ type: "task/update", id, patch: { due } });
+                  if (due !== t.due) api.toast(`Дедлайн перенесён: ${t.title}`, "ok");
                 }
               }}
             >
@@ -110,11 +111,14 @@ export default function CalendarView() {
                 {items.slice(0, 2).map((t) => (
                   <div key={t.id}
                     className="truncate rounded-[4px] px-1 py-[1px] text-[11px] font-medium leading-tight"
+                    draggable
+                    onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.setData("text/task", t.id); e.dataTransfer.effectAllowed = "move"; }}
                     style={{
                       background: `color-mix(in srgb, ${PRIORITY_META[t.priority].color} ${t.status === "done" ? 7 : 14}%, transparent)`,
                       color: t.status === "done" ? "var(--faint)" : PRIORITY_META[t.priority].color,
                       textDecoration: t.status === "done" ? "line-through" : "none",
                     }}
+                    title={`${t.title} · перетащите на другой день`}
                     onClick={(e) => { e.stopPropagation(); dispatch({ type: "ui", patch: { selectedTaskId: t.id } }); }}
                   >
                     {t.title}

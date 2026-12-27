@@ -3,7 +3,14 @@ import { AlertTriangle, Check, Trash2, X, Briefcase, Home, Heart, BookOpen, Fold
 import { useStore } from "../store";
 import { Modal, CloseBtn } from "./ui";
 
-export const MOVES = [{ days: 0, label: "Сегодня" }, { days: 1, label: "Завтра" }, { days: 7, label: "Через неделю" }];
+export type MoveOption = { days: number | null; label: string };
+
+export const MOVES: MoveOption[] = [
+  { days: 0, label: "Сегодня" },
+  { days: 1, label: "Завтра" },
+  { days: 7, label: "Через неделю" },
+  { days: null, label: "Без срока" },
+];
 const COLORS = ["#3b6ef6", "#15915f", "#dc3545", "#8b5cf6", "#c2700a", "#0891b2", "#db2777", "#6b7590"];
 const ICONS = { folder: Folder, briefcase: Briefcase, home: Home, heart: Heart, book: BookOpen };
 
@@ -15,7 +22,7 @@ export function BulkBar() {
     <div role="toolbar" aria-label="Действия с выбранными" className="card fixed bottom-4 left-1/2 z-[50] flex w-max max-w-[95vw] -translate-x-1/2 flex-wrap items-center gap-2 p-3" style={{ boxShadow: "var(--shadow)" }}>
       <b className="text-[14px]">Выбрано: {ids.length}</b>
       <button className="btn btn-accent" onClick={() => dispatch({ type: "tasks/done", ids })}><Check size={15} />Готово</button>
-      {MOVES.map((m) => <button key={m.days} className="btn btn-outline" onClick={() => dispatch({ type: "tasks/move", ids, days: m.days })}>{m.label}</button>)}
+      {MOVES.map((m) => <button key={String(m.days)} className="btn btn-outline" onClick={() => dispatch({ type: "tasks/move", ids, days: m.days })}>{m.label}</button>)}
       <select className="input !w-[160px]" value="" aria-label="Переместить в проект"
         onChange={(e) => dispatch({ type: "tasks/patch", ids, patch: { projectId: e.target.value === "none" ? null : e.target.value } })}>
         <option value="" disabled>В проект…</option>

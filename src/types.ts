@@ -1,5 +1,5 @@
 export type Priority = 1 | 2 | 3 | 4;
-export type Status = "todo" | "progress" | "review" | "done";
+export type Status = "todo" | "progress" | "review" | "waiting" | "blocked" | "done";
 export type ViewMode = "list" | "kanban" | "calendar" | "timeline";
 
 export interface Recurrence {
@@ -42,6 +42,8 @@ export interface Task {
   order: number;
   trackedSec: number;
   entries: TimeEntry[];
+  /** Сколько раз дедлайн переносился на более поздний срок. */
+  rescheduleCount?: number;
   demo?: boolean;
 }
 
@@ -109,6 +111,7 @@ export interface Settings {
   cyclesBeforeLong: number;
   autoBackup: boolean;
   backupEveryH: number;
+  backupKeep: number;
   weekStart: 1;
   extraViews: boolean;
   gamification: boolean;
@@ -146,6 +149,7 @@ export interface AppState {
   view: ViewMode;
   search: string;
   sort: SortMode;
+  statusFilter: Status | null;
   showDone: boolean;
   selectedTaskId: string | null;
   paletteOpen: boolean;
@@ -162,15 +166,19 @@ export interface AppState {
   editor: { kind: "project"; id: string } | { kind: "tag"; name: string } | null;
   notes: Note[];
   selectedNoteId: string | null;
+  /** Заготовка новой задачи из буфера обмена (открывается в редакторе). */
+  capture: Partial<Task> | null;
 }
 
 export const STATUS_META: Record<Status, { label: string; color: string; short: string }> = {
   todo: { label: "К работе", color: "var(--p4)", short: "TODO" },
   progress: { label: "В работе", color: "var(--p3)", short: "WIP" },
   review: { label: "Ревью", color: "var(--p2)", short: "REVIEW" },
+  waiting: { label: "Ждёт", color: "var(--warn)", short: "WAIT" },
+  blocked: { label: "Заблокировано", color: "var(--danger)", short: "BLOCK" },
   done: { label: "Готово", color: "var(--ok)", short: "DONE" },
 };
-export const STATUS_ORDER: Status[] = ["todo", "progress", "review", "done"];
+export const STATUS_ORDER: Status[] = ["todo", "progress", "review", "waiting", "blocked", "done"];
 
 export const PRIORITY_META: Record<Priority, { label: string; color: string }> = {
   1: { label: "P1 · Критичный", color: "var(--p1)" },

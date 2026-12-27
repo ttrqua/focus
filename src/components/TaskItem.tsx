@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { CalendarClock, CalendarArrowUp, CheckSquare, Repeat, Hourglass, ChevronDown, GripVertical, Archive, Trash2, Play, Square, Timer, StickyNote, ArchiveRestore } from "lucide-react";
 import type { Subtask, Task } from "../types";
-import { PRIORITY_META } from "../types";
+import { PRIORITY_META, STATUS_META } from "../types";
 import { useStore, subtaskProgress, isTracking } from "../store";
 import { humanDue, fmtMin, fmtDur } from "../utils/date";
 import { ProjectChip, Bar } from "./ui";
@@ -116,8 +116,8 @@ export default function TaskItem({ task, index = 0, compact = false }: { task: T
               {task.title}
             </span>
             {task.status !== "todo" && !done && (
-              <span className="chip flex-none" style={{ background: task.status === "progress" ? "color-mix(in srgb, var(--p3) 14%, transparent)" : "color-mix(in srgb, var(--p2) 14%, transparent)", color: task.status === "progress" ? "var(--p3)" : "var(--p2)" }}>
-                {task.status === "progress" ? "в работе" : "ревью"}
+              <span className="chip flex-none" title={STATUS_META[task.status].label} style={{ background: `color-mix(in srgb, ${STATUS_META[task.status].color} 14%, transparent)`, color: STATUS_META[task.status].color }}>
+                {task.status === "progress" ? "в работе" : task.status === "review" ? "ревью" : task.status === "waiting" ? "ждёт" : "заблокировано"}
               </span>
             )}
           </div>
@@ -163,7 +163,7 @@ export default function TaskItem({ task, index = 0, compact = false }: { task: T
                 {moving && (
                   <div className="card absolute right-0 top-8 z-30 w-40 p-1" style={{ boxShadow: "var(--shadow)" }}>
                     {MOVES.map((m) => (
-                      <button key={m.days} className="btn btn-ghost w-full !justify-start" onClick={() => { setMoving(false); dispatch({ type: "tasks/move", ids: [task.id], days: m.days }); }}>{m.label}</button>
+                      <button key={String(m.days)} className="btn btn-ghost w-full !justify-start" onClick={() => { setMoving(false); dispatch({ type: "tasks/move", ids: [task.id], days: m.days }); }}>{m.label}</button>
                     ))}
                   </div>
                 )}

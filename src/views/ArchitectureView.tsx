@@ -131,7 +131,7 @@ export default function ArchitectureView() {
         <div className="pointer-events-none absolute inset-0" style={{ background: "linear-gradient(115deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 45%, color-mix(in srgb, var(--info) 10%, transparent))" }} />
         <div className="relative flex flex-wrap items-center gap-4">
           <div className="min-w-0 flex-1">
-            <div className="font-display text-[17px] font-bold">Десктоп-версия: Rust + Tauri 2 + Dioxus</div>
+            <div className="font-display text-[17px] font-bold">Целевая архитектура (план): Rust + Tauri 2 + Dioxus</div>
             <p className="mt-1.5 max-w-[640px] text-[13.5px] leading-relaxed" style={{ color: "var(--muted)" }}>
               Это проект будущей версии на Rust, а не код работающего приложения. Код ниже не компилировался и не тестировался. Здесь:
               домен, sqlx-репозитории, pest-грамматика, голосовой пайплайн, pomodoro-актор, аналитика,

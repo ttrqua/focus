@@ -6,11 +6,29 @@ import { ACCENTS } from "../types";
 import DesktopCard from "../components/DesktopCard";
 import { isDesktop, invoke, checkForUpdates } from "../desktop";
 import { Toggle } from "../components/ui";
-import { download, toJSON, toCSV, toMarkdown, importNative, importTodoist, importTrello, importNotionCSV } from "../utils/io";
+import { download, toJSON, toCSV, toMarkdown, importNative, importTodoist, importTrello, importNotionCSV, importGenericCSV, importThings } from "../utils/io";
 import { relTime } from "../utils/date";
 import MicTest from "../components/MicTest";
 
-type ImportMode = "native" | "todoist" | "trello" | "notion";
+type ImportMode = "native" | "csv" | "todoist" | "trello" | "notion" | "things";
+
+const IMPORT_FN = {
+  native: importNative,
+  csv: importGenericCSV,
+  todoist: importTodoist,
+  trello: importTrello,
+  notion: importNotionCSV,
+  things: importThings,
+} as const;
+
+const IMPORT_ACCEPT: Record<ImportMode, string> = {
+  native: ".json,application/json",
+  csv: ".csv,text/csv",
+  todoist: ".json,application/json",
+  trello: ".json,application/json",
+  notion: ".csv,text/csv",
+  things: ".csv,.json,text/csv,application/json",
+};
 
 const Slider = ({ label, value, min, max, step = 5, unit, onChange }: { label: string; value: number; min: number; max: number; step?: number; unit: string; onChange: (v: number) => void }) => (
   <div>
@@ -52,6 +70,7 @@ export default function SettingsView() {
   const fileRef = useRef<HTMLInputElement>(null);
   const importMode = useRef<ImportMode>("native");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [checkingUpd, setCheckingUpd] = useState(false);
 
   const set = (patch: Partial<typeof s>) => dispatch({ type: "settings", patch });
 
@@ -59,7 +78,7 @@ export default function SettingsView() {
     importMode.current = mode;
     if (fileRef.current) {
       fileRef.current.value = "";
-      fileRef.current.accept = mode === "notion" ? ".csv,text/csv" : ".json,application/json";
+      fileRef.current.accept = IMPORT_ACCEPT[mode];
       fileRef.current.click();
     }
   };
@@ -68,7 +87,7 @@ export default function SettingsView() {
     if (!f) return;
     try {
       const text = await f.text();
-      const fn = { native: importNative, todoist: importTodoist, trello: importTrello, notion: importNotionCSV }[importMode.current];
+      const fn = IMPORT_FN[importMode.current];
       const { tasks, projects } = fn(text);
       if (!tasks.length) throw new Error("В файле нет задач");
       dispatch({ type: "import", tasks, projects });
@@ -81,6 +100,7 @@ export default function SettingsView() {
     try {
       const data = importNative(text);
       if (!data.tasks.length) throw new Error("пусто");
+      if (!window.confirm("Восстановить копию? Текущие задачи заменятся — Ctrl+Z вернёт как было.")) return;
       api.createBackup(false);
       dispatch({ type: "data/restore", ...data });
     } catch {
@@ -155,6 +175,18 @@ export default function SettingsView() {
             <option value="en">English</option>
           </select>
         } />
+        {isDesktop && (
+          <>
+            <Row label="Модель Whisper" sub="точнее — медленнее и больше по размеру; скачается при выборе" control={
+              <select className="input !w-[170px]" value={s.whisperModel} onChange={(e) => set({ whisperModel: e.target.value as "tiny" | "base" | "small" })}>
+                <option value="tiny">Tiny · ~75 МБ</option>
+                <option value="base">Base · ~145 МБ</option>
+                <option value="small">Small · ~470 МБ</option>
+              </select>
+            } />
+            <Row label="Веб-фолбэк" sub="если Whisper не справился — пробовать распознавание браузера (нужен интернет)" control={<Toggle checked={s.voiceFallback} onChange={(v) => set({ voiceFallback: v })} />} />
+          </>
+        )}
         <Row
           label="Свободные руки"
           sub="Сказать «Фокус», замолчать на 5 секунд — команда выполнится"
@@ -199,6 +231,11 @@ export default function SettingsView() {
             <option value={72}>3 дня</option>
           </select>
         } />
+        <Row label="Хранить копий" sub={`сейчас в памяти: ${state.backups.length} из ${s.backupKeep}; старые удаляются автоматически`} control={
+          <select className="input !w-[110px]" value={s.backupKeep} onChange={(e) => set({ backupKeep: Number(e.target.value) })}>
+            {[5, 10, 20, 50, 100, 200].map((n) => <option key={n} value={n}>{n} шт.</option>)}
+          </select>
+        } />
         <button className="btn btn-accent mt-1 w-full" onClick={() => api.createBackup(false, true)}><DatabaseBackup size={14} />Создать бэкап сейчас</button>
         <div className="mt-4 rounded-xl p-3" style={{ background: "var(--bg-3)" }}>
           <div className="text-[14px] font-extrabold">Копии в вашу папку</div>
@@ -219,15 +256,21 @@ export default function SettingsView() {
         </div>
         {state.backups.length > 0 && (
           <div className="mt-3 space-y-1.5">
-            {state.backups.slice(0, 4).map((b) => (
-              <div key={b.id} className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[12.5px]" style={{ borderColor: "var(--line)" }}>
-                <HardDrive size={11} style={{ color: "var(--faint)" }} />
-                <span className="font-mono">{relTime(b.at)}</span>
-                <span className="chip" style={{ background: "var(--bg-3)", color: "var(--muted)" }}>{b.auto ? "auto" : "manual"}</span>
-                <span className="ml-auto font-mono text-[12px]" style={{ color: "var(--faint)" }}>{Math.round(b.size / 1024)} КБ</span>
-                <button className="btn btn-ghost !h-6 !px-2 !text-[12px]" onClick={() => restoreBackup(b.id)}>Восстановить</button>
-              </div>
-            ))}
+            <div className="flex items-center justify-between">
+              <span className="label">Копии в памяти · {state.backups.length} из {s.backupKeep}</span>
+              <span className="text-[11.5px]" style={{ color: "var(--faint)" }}>хранятся последние {s.backupKeep}</span>
+            </div>
+            <div className="max-h-[260px] space-y-1.5 overflow-y-auto pr-1">
+              {state.backups.map((b) => (
+                <div key={b.id} className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[12.5px]" style={{ borderColor: "var(--line)" }}>
+                  <HardDrive size={11} style={{ color: "var(--faint)" }} />
+                  <span className="font-mono">{relTime(b.at)}</span>
+                  <span className="chip" style={{ background: "var(--bg-3)", color: "var(--muted)" }}>{b.auto ? "auto" : "manual"}</span>
+                  <span className="ml-auto font-mono text-[12px]" style={{ color: "var(--faint)" }}>{Math.round(b.size / 1024)} КБ</span>
+                  <button className="btn btn-ghost !h-6 !px-2 !text-[12px]" onClick={() => restoreBackup(b.id)}>Восстановить</button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </Card>
@@ -242,9 +285,15 @@ export default function SettingsView() {
         <div className="label mb-2 mt-4">Импорт</div>
         <div className="flex flex-wrap gap-2">
           <button className="btn btn-outline" onClick={() => pickImport("native")}><Upload size={13} />Фокус JSON</button>
+          <button className="btn btn-outline" onClick={() => pickImport("csv")}><Upload size={13} />Таблица CSV</button>
           <button className="btn btn-outline" onClick={() => pickImport("todoist")}><Upload size={13} />Todoist</button>
           <button className="btn btn-outline" onClick={() => pickImport("trello")}><Upload size={13} />Trello</button>
           <button className="btn btn-outline" onClick={() => pickImport("notion")}><Upload size={13} />Notion CSV</button>
+          <button className="btn btn-outline" onClick={() => pickImport("things")}><Upload size={13} />Things</button>
+        </div>
+        <div className="mt-2 text-[12px]" style={{ color: "var(--faint)" }}>
+          CSV общего вида понимает колонки Title, Status, Priority (P1–P4 или 1–4), Due, Project, Tags, Notes, Estimate, Completed, Reschedule_count.
+          Импорт добавляет задачи к текущим и пропускает уже существующие по id.
         </div>
       </Card>
 
@@ -254,8 +303,9 @@ export default function SettingsView() {
             label="Проверить обновления"
             sub="Приложение также проверяет обновления при запуске и по таймеру"
             control={
-              <button className="btn btn-outline !h-8 !text-[13px]" onClick={() => void checkForUpdates()}>
-                <RefreshCw size={13} />Проверить
+              <button className="btn btn-outline !h-8 !text-[13px]" disabled={checkingUpd}
+                onClick={() => { if (checkingUpd) return; setCheckingUpd(true); void checkForUpdates().finally(() => setCheckingUpd(false)); }}>
+                <RefreshCw size={13} className={checkingUpd ? "animate-spin" : undefined} />{checkingUpd ? "Проверяю…" : "Проверить"}
               </button>
             }
           />

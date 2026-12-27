@@ -1,20 +1,23 @@
 /* Мост к Tauri. В браузере isDesktop=false и ничего из этого не вызывается. */
 import type { AppState } from "./types";
 import { fmtTime } from "./utils/date";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
-
 type Invoke = <T = void>(cmd: string, args?: unknown, options?: { headers: Record<string, string> }) => Promise<T>;
-const tauri = (): { core: { invoke: Invoke } } | undefined =>
-  typeof window === "undefined" ? undefined : (window as any).__TAURI__;
 
-export const isDesktop = !!tauri();
+// withGlobalTauri выключен: работаем через @tauri-apps/api, но проверку
+// оставляем терпимой к тестовым заглушкам, где выставлен только __TAURI__.
+export const isDesktop =
+  typeof window !== "undefined" &&
+  ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+
 export const invoke: Invoke = (cmd, args, options) => {
-  const api = tauri();
-  return api ? api.core.invoke(cmd, args, options) : Promise.reject(new Error("только в приложении"));
+  if (!isDesktop) return Promise.reject(new Error("только в приложении"));
+  return tauriInvoke(cmd, args as Record<string, unknown> | Uint8Array | undefined, options) as Promise<never>;
 };
-export type UpdatePhase = "checking" | "downloading" | "installing" | "done" | "idle";
+export type UpdatePhase = "checking" | "downloading" | "installing" | "done" | "error" | "idle";
 
 export interface UpdateProgress {
   phase: UpdatePhase;
@@ -34,17 +37,18 @@ function emitUpdate(p: UpdateProgress) {
 }
 
 export function syncReminders(state: AppState) {
-  const items: { id: string; at: number; title: string; body: string }[] = [];
+  const items: { id: string; at: number; title: string; body: string; taskId?: string }[] = [];
   if (state.settings.notifications) {
     const oldest = Date.now() - 12 * 3_600_000; // пропущенные за ночь тоже покажем
     for (const t of state.tasks) {
       if (!t.due || t.reminderMin == null || t.status === "done" || t.deletedAt || t.archived) continue;
       const at = t.due - t.reminderMin * 60_000;
-      if (at > oldest) items.push({ id: t.id, at, title: t.title, body: `Срок: ${fmtTime(t.due)}` });
+      // В ключе — время срабатывания: перенос срока той же задачи даст новое напоминание.
+      if (at > oldest) items.push({ id: `${t.id}@${Math.round(at)}`, at, title: t.title, body: `Срок: ${fmtTime(t.due)}`, taskId: t.id });
     }
     const p = state.pomo;
     if (p.running && p.endsAt) {
-      items.push({ id: "pomo", at: p.endsAt, title: p.phase === "focus" ? "Фокус завершён" : "Перерыв окончен", body: p.phase === "focus" ? "Пора отдохнуть" : "Можно продолжать" });
+      items.push({ id: `pomo@${Math.round(p.endsAt)}`, at: p.endsAt, title: p.phase === "focus" ? "Фокус завершён" : "Перерыв окончен", body: p.phase === "focus" ? "Пора отдохнуть" : "Можно продолжать" });
     }
   }
   void invoke("set_reminders", { items }).catch(() => {});
@@ -53,6 +57,8 @@ export function syncReminders(state: AppState) {
 /** Тот же интерфейс, что у SpeechRecognition, но запись распознаёт локальный Whisper. */
 export class WhisperRecognizer {
   lang = "ru-RU";
+  /** Какую модель Whisper просить у Rust: tiny | base | small. */
+  model: "tiny" | "base" | "small" = "base";
   interimResults = false;
   maxAlternatives = 1;
   onresult: ((e: { results: { transcript: string }[][] }) => void) | null = null;
@@ -89,7 +95,9 @@ export class WhisperRecognizer {
         void context.close();
         const pcm = new Int16Array(samples.length);
         samples.forEach((v, i) => { pcm[i] = Math.max(-1, Math.min(1, v)) * 32767; });
-        const text = await invoke<string>("transcribe", new Uint8Array(pcm.buffer), { headers: { lang: this.lang.slice(0, 2) } });
+        const text = await invoke<string>("transcribe", new Uint8Array(pcm.buffer), {
+          headers: { lang: this.lang.slice(0, 2), model: this.model },
+        });
         if (this.aborted) return;
         if (text && !/^\[.*\]$|^\(.*\)$/.test(text)) this.onresult?.({ results: [[{ transcript: text }]] });
         else this.onerror?.();
@@ -103,39 +111,61 @@ export class WhisperRecognizer {
   }
 }
 
+let updateBusy = false;
+
 export async function checkForUpdates(
   onProgress?: (percent: number, phase: "downloading" | "installing") => void
 ): Promise<void> {
-  if (!isDesktop) return;
+  if (!isDesktop || updateBusy) return;
+  updateBusy = true;
+  let version: string | undefined;
   try {
+    emitUpdate({ phase: "checking" });
     const update = await check();
-    if (!update) return;
+    if (!update) {
+      emitUpdate({ phase: "idle" });
+      return;
+    }
+    version = update.version;
 
     const yes = window.confirm(
       `Доступна версия ${update.version}.\n\n${update.body ?? ""}\n\nОбновить сейчас?`
     );
-    if (!yes) return;
+    if (!yes) {
+      emitUpdate({ phase: "idle" });
+      return;
+    }
 
     let total = 0;
     let downloaded = 0;
+    const report = (percent: number, phase: "downloading" | "installing") => {
+      onProgress?.(percent, phase);
+      emitUpdate({ phase, percent: Math.round(percent), version });
+    };
 
+    report(0, "downloading");
     await update.downloadAndInstall((event) => {
       switch (event.event) {
         case "Started":
           total = event.data.contentLength ?? 0;
-          onProgress?.(0, "downloading");
+          report(0, "downloading");
           break;
         case "Progress":
           downloaded += event.data.chunkLength;
-          if (total > 0) onProgress?.(Math.min(100, (downloaded / total) * 100), "downloading");
+          if (total > 0) report(Math.min(100, (downloaded / total) * 100), "downloading");
           break;
         case "Finished":
-          onProgress?.(100, "installing");
+          report(100, "installing");
           break;
       }
     });
+    emitUpdate({ phase: "done", percent: 100, version });
     await relaunch();
   } catch (e) {
     console.error("Ошибка проверки обновлений:", e);
+    emitUpdate({ phase: "error", version, error: e instanceof Error ? e.message : String(e) });
+    window.setTimeout(() => emitUpdate({ phase: "idle" }), 8000);
+  } finally {
+    updateBusy = false;
   }
 }

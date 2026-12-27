@@ -6,16 +6,19 @@ mod files;
 mod reminders;
 mod voice;
 mod assets;
+mod ai;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
 const HOTKEY: &str = "ctrl+alt+n";
+/// Идентификатор типа уведомления с кнопками действий над задачей.
+const TASK_ACTION_TYPE: &str = "fokus.task";
 
 #[derive(Default)]
 struct Flags {
@@ -33,13 +36,80 @@ fn show(app: &AppHandle) {
 
 fn quick_add(app: &AppHandle) {
     show(app);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.dispatchEvent(new Event('fokus:quick'))");
+    // Событие вместо window.eval: webview не выполняет произвольный JS из Rust.
+    let _ = app.emit("fokus:quick", ());
+}
+
+fn notify_task(app: &AppHandle, title: &str, body: &str, task_id: Option<&str>) {
+    let mut builder = app.notification().builder().title(title).body(body);
+    if let Some(id) = task_id {
+        builder = builder.action_type_id(TASK_ACTION_TYPE).extra("taskId", id);
     }
+    let _ = builder.show();
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
-    let _ = app.notification().builder().title(title).body(body).show();
+    notify_task(app, title, body, None);
+}
+
+/// Кнопки в системном уведомлении о задаче: «Готово», «+15 минут», «На завтра».
+fn register_task_notifications(app: &AppHandle) {
+    let action_type = ActionType::builder(TASK_ACTION_TYPE)
+        .actions(vec![
+            Action::builder("done", "Готово").build(),
+            Action::builder("snooze15", "+15 минут").build(),
+            Action::builder("tomorrow", "На завтра").build(),
+        ])
+        .build();
+    let _ = app.notification().register_action_types(vec![action_type]);
+
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |performed| {
+        let action = performed.action_id().to_string();
+        let task_id = performed
+            .notification()
+            .and_then(|n| n.extra().get("taskId"))
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let _ = handle.emit(
+            "fokus:notify-action",
+            serde_json::json!({ "action": action, "taskId": task_id }),
+        );
+    });
+}
+
+/// Текст из системного буфера обмена. На Windows читаем через PowerShell,
+/// чтобы не тащить отдельный крейт и не зависеть от форматов буфера.
+#[cfg(target_os = "windows")]
+fn read_clipboard() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_clipboard() -> Option<String> {
+    None
+}
+
+/// Пункт трея «Добавить из буфера обмена»: открывает окно и отдаёт текст интерфейсу.
+fn capture_from_clipboard(app: &AppHandle) {
+    show(app);
+    let text = read_clipboard().unwrap_or_default();
+    let _ = app.emit("fokus:clipboard", text);
 }
 
 #[derive(serde::Serialize)]
@@ -74,8 +144,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let open = MenuItem::with_id(app, "open", "Открыть «Фокус»", true, None::<&str>)?;
     let new = MenuItem::with_id(app, "new", "Новая задача", true, None::<&str>)?;
+    let clip = MenuItem::with_id(app, "clipboard", "Добавить из буфера обмена", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &new, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &new, &clip, &quit])?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("Фокус")
         .menu(&menu)
@@ -83,6 +154,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => show(app),
             "new" => quick_add(app),
+            "clipboard" => capture_from_clipboard(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -105,6 +177,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let registered = app.global_shortcut().register(HOTKEY).is_ok();
     app.state::<Flags>().hotkey_ok.store(registered, Ordering::Relaxed);
 
+    register_task_notifications(&handle);
     reminders::spawn(handle.clone());
 
     if !std::env::args().any(|a| a == "--hidden") {
@@ -156,6 +229,8 @@ fn main() {
             files::save_export,
             voice::transcribe,
             assets::ensure_assets,
+            ai::ollama_models,
+            ai::ollama_chat,
         ])
         .run(tauri::generate_context!());
 

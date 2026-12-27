@@ -1,3 +1,5 @@
+import { invoke, isDesktop } from "./desktop";
+
 export type NluSection = "today" | "all" | "upcoming" | "archive" | "analytics" | "settings" | "notes";
 
 export type NluAction =
@@ -14,7 +16,9 @@ export type NluAction =
   | { action: "open"; section?: NluSection | null; project?: string | null; tag?: string | null; note?: string | null }
   | { action: "start_pomo" }
   | { action: "stop" }
-  | { action: "delete_done" };
+  | { action: "delete_done" }
+  | { action: "digest" }
+  | { action: "reschedule"; query: string; target: string };
 
 export interface NluContext {
   today: string;
@@ -31,22 +35,72 @@ export interface NluContext {
 
 const OLLAMA_BASE = "http://127.0.0.1:11434";
 const PREFERRED_MODELS = ["qwen2.5:3b", "qwen2.5:1.5b"];
+const MODEL_TTL_MS = 5 * 60_000;
+const FAIL_TTL_MS = 20_000;
 
-let cachedModel: string | null = null;
-async function pickModel(): Promise<string> {
-  if (cachedModel) return cachedModel;
+let cachedModel: { name: string; at: number } | null = null;
+let failedAt = 0;
+
+async function listModels(): Promise<string[]> {
+  if (isDesktop) {
+    // В приложении запрос идёт через Rust: нет CORS и не нужен доступ к localhost из webview.
+    return invoke<string[]>("ollama_models");
+  }
+  const res = await fetch(`${OLLAMA_BASE}/api/tags`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return (data?.models ?? []).map((m: { name?: string; model?: string }) => String(m.name ?? m.model ?? ""));
+}
+
+async function pickModel(): Promise<string | null> {
+  if (cachedModel && Date.now() - cachedModel.at < MODEL_TTL_MS) return cachedModel.name;
+  if (Date.now() - failedAt < FAIL_TTL_MS) return null;
   try {
-    const res = await fetch(`${OLLAMA_BASE}/api/tags`);
-    if (res.ok) {
-      const data = await res.json();
-      const names: string[] = (data?.models ?? []).map((m: any) => String(m.name ?? m.model ?? ""));
-      for (const pref of PREFERRED_MODELS) {
-        if (names.includes(pref)) { cachedModel = pref; return pref; }
+    const names = await listModels();
+    for (const pref of PREFERRED_MODELS) {
+      if (names.includes(pref)) {
+        cachedModel = { name: pref, at: Date.now() };
+        return pref;
       }
     }
-  } catch { /* ignore */ }
-  cachedModel = PREFERRED_MODELS[PREFERRED_MODELS.length - 1];
-  return cachedModel;
+    const other = names.find((n) => /^qwen2\.5/i.test(n)) ?? null;
+    if (other) {
+      cachedModel = { name: other, at: Date.now() };
+      return other;
+    }
+  } catch {
+    /* Ollama не запущена или недоступна */
+  }
+  // Недоступность не кэшируем как модель: после запуска Ollama повторим проверку.
+  failedAt = Date.now();
+  cachedModel = null;
+  return null;
+}
+
+/** Честная проверка доступности локальной Ollama для подсказки в интерфейсе. */
+export async function ollamaStatus(): Promise<{ available: boolean; model: string | null }> {
+  const model = await pickModel();
+  if (model) return { available: true, model };
+  try {
+    const names = await listModels();
+    return { available: names.length > 0, model: names[0] ?? null };
+  } catch {
+    return { available: false, model: null };
+  }
+}
+
+async function chat(body: unknown): Promise<string> {
+  if (isDesktop) {
+    return invoke<string>("ollama_chat", { payload: JSON.stringify(body) });
+  }
+  const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+  const data = await res.json();
+  return String(data?.message?.content ?? "");
 }
 
 function systemPrompt(ctx: NluContext): string {
@@ -75,8 +129,10 @@ ${ctx.dateTable}
 5. create_note: text — содержимое. edit_note: query — фрагмент названия/содержимого; append — дописать; prepend — в начало; replace — заменить целиком.
 6. open: section = today|all|upcoming|archive|analytics|settings|notes; project — имя проекта; tag — тег; note — фрагмент названия заметки.
 7. start_track / focus_task / complete_task / delete_task: query — фрагмент названия существующей задачи. Если задачи с таким названием НЕТ в списке «Активные задачи» — НЕ создавай задачу, верни {"action":"none"}.
-8. Если фраза не команда — {"action":"none"}.
-9. Не добавляй поля вне примеров и текст вокруг JSON.
+8. reschedule: query — фрагмент названия существующей задачи; target — срок словами как сказал пользователь («завтра», «сегодня», «через неделю», «в пятницу в 15:00», «без срока»). Используй для «перенеси …», «отложи …», «сдвинь срок …».
+9. digest: «что у меня на сегодня?», «что по плану?», «дайджест» → {"action":"digest"}.
+10. Если фраза не команда — {"action":"none"}.
+11. Не добавляй поля вне примеров и текст вокруг JSON.
 
 Формат:
 {"action":"create_task","title":"...","due":"2026-12-26T12:00","priority":null,"project":null}
@@ -92,6 +148,8 @@ ${ctx.dateTable}
 {"action":"start_pomo"}
 {"action":"stop"}
 {"action":"delete_done"}
+{"action":"digest"}
+{"action":"reschedule","query":"...","target":"завтра"}
 {"action":"none"}
 
 Примеры:
@@ -113,6 +171,9 @@ ${ctx.dateTable}
 «включи фокус на задачи полить орхидеи» → {"action":"focus_task","query":"полить орхидеи"}
 «фокус на полить орхидеи» → {"action":"focus_task","query":"полить орхидеи"}
 «заверши задачу полить цветы» → {"action":"complete_task","query":"полить цветы"}
+«что у меня на сегодня?» → {"action":"digest"}
+«перенеси задачу отчёт на завтра» → {"action":"reschedule","query":"отчёт","target":"завтра"}
+«отложи полить цветы на следующую неделю» → {"action":"reschedule","query":"полить цветы","target":"через неделю"}
 «как дела» → {"action":"none"}`;
 }
 
@@ -132,7 +193,7 @@ export async function nlu(text: string, rawCtx: Partial<NluContext> | undefined)
   };
 
   const model = await pickModel();
-  console.log("[nlu] model:", model);
+  if (!model) return { action: "none" };
   const body = {
     model,
     stream: false,
@@ -144,19 +205,12 @@ export async function nlu(text: string, rawCtx: Partial<NluContext> | undefined)
     options: { temperature: 0, num_predict: 220, num_ctx: 2048 },
   };
 
-  const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) return { action: "none" };
-  const data = await res.json();
-  const raw = data?.message?.content ?? "";
   try {
+    const raw = await chat(body);
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.action === "string") return parsed as NluAction;
-    return { action: "none" };
   } catch {
-    return { action: "none" };
+    /* модель недоступна или вернула не JSON — вызывающий код перейдёт к регуляркам */
   }
+  return { action: "none" };
 }

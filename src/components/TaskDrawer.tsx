@@ -92,8 +92,9 @@ export default function TaskDrawer() {
     due: state.section.kind === "today" ? atTime(startOfDay(Date.now()), 18, 0) : null,
     hasTime: false, reminderMin: null, recurrence: null, estimateMin: null, subtasks: [],
     createdAt: Date.now(), completedAt: null, archived: false, deletedAt: null,
-    order: -Date.now(), trackedSec: 0, entries: [],
-  }), [state.selectedTaskId]); // eslint-disable-line react-hooks/exhaustive-deps
+    order: -Date.now(), trackedSec: 0, entries: [], rescheduleCount: 0,
+    ...(state.capture ?? {}),
+  }), [state.selectedTaskId, state.capture]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [draft, setDraft] = useState<Task>(blank);
   useEffect(() => { if (isNew) setDraft(blank); }, [isNew, blank]);
@@ -111,7 +112,7 @@ export default function TaskDrawer() {
 
   useEffect(() => {
     if (!open) return;
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") dispatch({ type: "ui", patch: { selectedTaskId: null } }); };
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape") dispatch({ type: "ui", patch: { selectedTaskId: null, capture: null } }); };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [open, dispatch]);
@@ -122,12 +123,12 @@ export default function TaskDrawer() {
     if (isNew) setDraft((d) => ({ ...d, ...p }));
     else dispatch({ type: "task/update", id: task.id, patch: p });
   };
-  const close = () => dispatch({ type: "ui", patch: { selectedTaskId: null } });
+  const close = () => dispatch({ type: "ui", patch: { selectedTaskId: null, capture: null } });
 
   const create = () => {
     if (!draft.title.trim()) { api.toast("Введите название задачи", "warn"); return; }
     const minOrder = Math.min(0, ...state.tasks.map((t) => t.order));
-    dispatch({ type: "task/add", task: { ...draft, title: draft.title.trim(), order: minOrder - 1 } });
+    api.addTask({ ...draft, title: draft.title.trim(), order: minOrder - 1 });
     api.toast(`Создано: ${draft.title.trim()}`, "ok");
     close();
   };
@@ -178,7 +179,7 @@ export default function TaskDrawer() {
           />
 
           <Field label="Статус">
-            <div className="grid grid-cols-4 gap-1 rounded-[10px] border p-1" style={{ borderColor: "var(--line)", background: "var(--bg)" }}>
+            <div className="grid grid-cols-3 gap-1 rounded-[10px] border p-1" style={{ borderColor: "var(--line)", background: "var(--bg)" }}>
               {STATUS_ORDER.map((s) => (
                 <button key={s} className="rounded-[7px] py-1.5 text-[12px] font-bold transition-all"
                   style={task.status === s ? { background: `color-mix(in srgb, ${STATUS_META[s].color} 18%, transparent)`, color: STATUS_META[s].color } : { color: "var(--faint)" }}

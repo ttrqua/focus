@@ -44,6 +44,8 @@ export function hasWakeWord(text: string): boolean {
 
 export interface WakeWordOptions {
   lang?: string;
+  /** Модель Whisper: tiny | base | small (по умолчанию base). */
+  model?: string;
   silenceMs?: number;
   activationPauseMs?: number;
   onCommand: (text: string) => void;
@@ -53,7 +55,7 @@ export interface WakeWordOptions {
 }
 
 export class WakeWordListener {
-  private opts: Required<Pick<WakeWordOptions, "lang" | "silenceMs" | "activationPauseMs">> & WakeWordOptions;
+  private opts: Required<Pick<WakeWordOptions, "lang" | "model" | "silenceMs" | "activationPauseMs">> & WakeWordOptions;
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private proc: ScriptProcessorNode | null = null;
@@ -67,9 +69,11 @@ export class WakeWordListener {
   private calibrating = true;
   private processing = false;
   private speechSamples = 0;
+  /** Куски звука, пришедшие пока Whisper распознаёт предыдущий фрагмент. */
+  private pending: Float32Array[] = [];
 
   constructor(opts: WakeWordOptions) {
-    this.opts = { lang: "ru", silenceMs: 5000, activationPauseMs: 1000, ...opts };
+    this.opts = { lang: "ru", model: "base", silenceMs: 5000, activationPauseMs: 1000, ...opts };
   }
 
   async start() {
@@ -91,7 +95,6 @@ export class WakeWordListener {
       this.calibration = [];
       this.speechSamples = 0;
       this.opts.onStateChange?.("idle");
-      console.log("[wake] started");
     } catch (e) {
       this.opts.onError?.(e);
     }
@@ -105,6 +108,7 @@ export class WakeWordListener {
     this.proc = null; this.src = null; this.stream = null; this.ctx = null;
     this.running = false;
     this.buf = new Float32Array(0);
+    this.pending = [];
     this.phase = "idle";
     this.speechSamples = 0;
     this.opts.onStateChange?.("disabled");
@@ -117,7 +121,12 @@ export class WakeWordListener {
   }
 
   private onChunk(samples: Float32Array) {
-    if (this.processing || !this.ctx) return;
+    if (!this.ctx) return;
+    // Пока Whisper думает, не теряем звук: копим и обработаем после ответа.
+    if (this.processing) {
+      if (this.pending.length < 30) this.pending.push(new Float32Array(samples));
+      return;
+    }
     const now = Date.now();
     const level = this.rms(samples);
 
@@ -203,10 +212,9 @@ export class WakeWordListener {
     try {
       const pcm = floatToInt16(trimmed);
       const text = (await invoke<string>("transcribe", new Uint8Array(pcm.buffer), {
-        headers: { lang: this.opts.lang },
+        headers: { lang: this.opts.lang, model: this.opts.model },
       })) || "";
       const clean = text.trim();
-      console.log("[wake] whisper:", JSON.stringify(clean), "phaseBefore:", phaseBefore, "match:", hasWakeWord(clean));
 
       if (phaseBefore === "hearing") {
         if (hasWakeWord(clean)) {
@@ -243,6 +251,9 @@ export class WakeWordListener {
     } finally {
       this.processing = false;
       this.opts.onStateChange?.(this.phase === "idle" ? "idle" : "command");
+      const queued = this.pending;
+      this.pending = [];
+      for (const chunk of queued) this.onChunk(chunk);
     }
   }
 }

@@ -4,6 +4,7 @@ build/
 release/
 src-tauri/target/
 src-tauri/ui/
+src-tauri/gen/
 
 *.exe
 *.sig

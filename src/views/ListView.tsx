@@ -1,13 +1,14 @@
 import { useMemo } from "react";
-import { CheckCircle2, Inbox, MoveVertical } from "lucide-react";
+import { CheckCircle2, Inbox, MoveVertical, X } from "lucide-react";
 import type { Task } from "../types";
+import { STATUS_META } from "../types";
 import { useStore, selectTasks } from "../store";
 import TaskItem from "../components/TaskItem";
 import { Empty } from "../components/ui";
 import { startOfDay, DAY } from "../utils/date";
 
 export default function ListView() {
-  const { state } = useStore();
+  const { state, dispatch } = useStore();
   const tasks = useMemo(() => selectTasks(state), [state]);
 
   const groups = useMemo(() => {
@@ -42,7 +43,7 @@ export default function ListView() {
       <Empty
         icon={state.search ? <Inbox size={26} /> : <CheckCircle2 size={26} />}
         title={state.search ? "Ничего не найдено" : "Задач пока нет"}
-        sub={state.search ? `Не нашлось совпадений по «${state.search}». Попробуйте другой запрос.` : "Добавьте задачу через строку выше — можно писать так: «завтра в 15:00 p1 #дом»."}
+        sub={state.search ? `Не нашлось совпадений по «${state.search}». Попробуйте другой запрос.` : state.statusFilter ? `Нет задач со статусом «${STATUS_META[state.statusFilter].label}» в этом разделе.` : "Добавьте задачу через строку выше — можно писать так: «завтра в 15:00 p1 #дом»."}
       />
     );
   }
@@ -50,6 +51,15 @@ export default function ListView() {
   let idx = 0;
   return (
     <div className="pb-8">
+      {state.statusFilter && (
+        <div className="mb-2 flex items-center gap-2">
+          <span className="chip" style={{ background: `color-mix(in srgb, ${STATUS_META[state.statusFilter].color} 14%, transparent)`, color: STATUS_META[state.statusFilter].color }}>
+            Статус: {STATUS_META[state.statusFilter].label}
+            <button className="ml-1 opacity-70 hover:opacity-100" title="Сбросить фильтр статуса" onClick={() => dispatch({ type: "ui", patch: { statusFilter: null } })}><X size={10} /></button>
+          </span>
+          <span className="font-mono text-[12px]" style={{ color: "var(--faint)" }}>{tasks.length}</span>
+        </div>
+      )}
       {groups.map((g) => (
         <div key={g.label || "flat"} className="mb-1">
           {g.label && (
