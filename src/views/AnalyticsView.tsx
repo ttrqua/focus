@@ -295,7 +295,7 @@ export default function AnalyticsView() {
                 style={{
                   animationDelay: `${i * 35}ms`,
                   borderColor: unlockedAt ? `color-mix(in srgb, ${a.color} 40%, transparent)` : "var(--line)",
-                  background: unlockedAt ? `color-mix(in srgb, ${a.color} 7%, var(--bg-2))` : "var(--bg-2)",
+                  background: unlockedAt ? `color-mix(in srgb, ${a.color} 8%, var(--glass-bg-soft))` : "var(--glass-bg-soft)",
                   opacity: unlockedAt ? 1 : 0.75,
                 }}>
                 <div className="flex items-center gap-2.5">

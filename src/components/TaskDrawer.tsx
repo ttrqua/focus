@@ -273,7 +273,7 @@ export default function TaskDrawer() {
           />
 
           <Field label="Статус">
-            <div className="grid grid-cols-3 gap-1 rounded-[12px] border p-1" style={{ borderColor: "var(--line)", background: "var(--bg)" }}>
+            <div className="grid grid-cols-3 gap-1 rounded-[12px] border p-1" style={{ borderColor: "var(--glass-border)", background: "var(--glass-bg-soft)" }}>
               {STATUS_ORDER.map((s) => (
                 <button
                   key={s}

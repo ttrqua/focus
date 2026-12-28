@@ -308,8 +308,8 @@ function Shell() {
         state.settings.handsFree &&
         (wakeState === "hearing" || wakeState === "recognizing" || wakeState === "command") && (
           <div
-            className="fixed bottom-4 right-4 z-[100] flex items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] font-semibold shadow-lg"
-            style={{ background: "var(--bg-2)", borderColor: "var(--line)", color: "var(--text)" }}
+            className="glass-soft fixed bottom-4 right-4 z-[100] flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold"
+            style={{ color: "var(--text)" }}
           >
             <span className="relative flex h-2 w-2">
               <span
@@ -342,8 +342,7 @@ function Shell() {
       {/* Прогресс автообновления */}
       {upd.phase !== "idle" && upd.phase !== "checking" && (
         <div
-          className="fixed bottom-16 right-4 z-[100] w-[260px] rounded-xl border p-3 shadow-lg"
-          style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}
+          className="card fixed bottom-16 right-4 z-[100] w-[260px] p-3"
         >
           <div className="mb-1 flex items-center justify-between text-[12px] font-semibold">
             <span>
@@ -381,8 +380,7 @@ function Shell() {
       {/* Прогресс докачки Whisper при первом запуске после обновления */}
       {assets && (
         <div
-          className="fixed bottom-4 left-4 z-[100] w-[300px] rounded-xl border p-3 shadow-lg"
-          style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}
+          className="card fixed bottom-4 left-4 z-[100] w-[300px] p-3"
         >
           <div className="mb-1 flex items-center justify-between text-[12px] font-semibold">
             <span>Первый запуск: загружаю {assets.file ?? "Whisper"}…</span>

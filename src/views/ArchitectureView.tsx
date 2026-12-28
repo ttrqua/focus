@@ -107,7 +107,7 @@ function Block({ block }: { block: CodeBlock }) {
           {copied ? <Check size={13} style={{ color: "var(--ok)" }} /> : <Copy size={13} />}
         </button>
       </div>
-      <pre className="code-scroll max-h-[520px] overflow-auto px-4 py-3.5" style={{ background: "var(--bg)" }} dangerouslySetInnerHTML={{ __html: html }} />
+      <pre className="code-scroll max-h-[520px] overflow-auto rounded-xl px-4 py-3.5" style={{ background: "var(--glass-bg-strong)" }} dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }
@@ -155,7 +155,7 @@ export default function ArchitectureView() {
             className="flex-none rounded-lg border px-3 py-1.5 text-[13.5px] font-semibold transition-all"
             style={tabId === t.id
               ? { background: "var(--accent)", color: "var(--accent-ink)", borderColor: "var(--accent)" }
-              : { background: "var(--bg-2)", color: "var(--muted)", borderColor: "var(--line)" }}
+              : { background: "var(--glass-bg-soft)", color: "var(--muted)", borderColor: "var(--glass-border)" }}
             onClick={() => setTabId(t.id)}>
             {t.label}
           </button>

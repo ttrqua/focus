@@ -143,7 +143,7 @@ export default function Sidebar() {
   return (
     <>
       {state.sidebarOpen && (
-        <div className="anim-fade fixed inset-0 z-40 bg-black/50 lg:hidden" onClick={() => dispatch({ type: "ui", patch: { sidebarOpen: false } })} />
+        <div className="glass-scrim anim-fade fixed inset-0 z-40 lg:hidden" onClick={() => dispatch({ type: "ui", patch: { sidebarOpen: false } })} />
       )}
       <aside
         id="app-sidebar"
@@ -151,7 +151,7 @@ export default function Sidebar() {
         aria-label="Боковая навигация"
       >
         <div className="flex items-center gap-3 px-5 pb-4 pt-5">
-          <div className="grid h-9 w-9 flex-none place-items-center rounded-xl font-display text-[15px] font-bold" style={{ background: "var(--accent)", color: "var(--accent-ink)", boxShadow: "0 4px 20px -4px color-mix(in srgb, var(--accent) 70%, transparent)" }}>
+          <div className="grid h-9 w-9 flex-none place-items-center rounded-xl font-display text-[15px] font-bold" style={{ background: "var(--accent)", color: "var(--accent-ink)", boxShadow: "inset 0 1px 0 rgba(255,255,255,.38), 0 6px 18px -10px color-mix(in srgb, var(--accent) 60%, transparent)" }}>
             Ф
           </div>
           <div className="min-w-0">

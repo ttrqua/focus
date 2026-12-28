@@ -263,7 +263,7 @@ export default function NotesView() {
               />
               <span className="label ml-1 inline-flex items-center gap-1"><Tag size={11} />Теги</span>
               {(selected.tags ?? []).map((t) => (
-                <span key={t} className="chip" style={{ background: "var(--bg-2)", color: "var(--text)" }}>
+                <span key={t} className="chip" style={{ background: "var(--glass-bg-soft)", color: "var(--text)" }}>
                   #{t}
                   <button
                     type="button"

@@ -9,7 +9,7 @@
       try {
         var s = JSON.parse(localStorage.getItem("fokus-state-v2") || "null");
         if (s && s.settings && s.settings.theme) document.documentElement.dataset.theme = s.settings.theme;
-        if (s && s.settings && s.settings.glass === false) document.documentElement.dataset.glass = "off";
+        document.documentElement.dataset.glass = s && s.settings && s.settings.glass === false ? "off" : "on";
       } catch (e) {}
     </script>
   </head>

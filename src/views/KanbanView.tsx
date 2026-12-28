@@ -16,7 +16,7 @@ function KCard({ task, index }: { task: Task; index: number }) {
   const done = task.status === "done";
   return (
     <div
-      className="card group mb-2 cursor-grab p-3 transition-all hover:-translate-y-[2px] hover:shadow-lg active:cursor-grabbing anim-rise"
+      className="card task-card group mb-2 cursor-grab p-3 transition-all hover:-translate-y-[2px] active:cursor-grabbing anim-rise"
       style={{ animationDelay: `${Math.min(index * 40, 240)}ms` }}
       draggable
       onDragStart={(e) => { e.dataTransfer.setData("text/task", task.id); e.dataTransfer.effectAllowed = "move"; (e.currentTarget as HTMLElement).classList.add("dragging"); }}
@@ -75,7 +75,6 @@ export default function KanbanView() {
           <div
             key={status}
             className={`kanban-col flex h-full w-[262px] flex-none flex-col rounded-2xl border p-2.5 transition-colors lg:flex-1 lg:w-auto ${overCol === status ? "drag-over" : ""}`}
-            style={{ borderColor: "var(--line)", background: "color-mix(in srgb, var(--bg-2) 60%, transparent)" }}
             onDragOver={(e) => { if (e.dataTransfer.types.includes("text/task")) { e.preventDefault(); setOverCol(status); } }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOverCol(null); }}
             onDrop={(e) => {

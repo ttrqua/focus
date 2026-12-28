@@ -36,7 +36,7 @@ export default function FocusOverlay() {
 
   return (
     <div className="anim-fade fixed inset-0 z-[65] flex flex-col items-center justify-center overflow-hidden px-6"
-      style={{ background: "color-mix(in srgb, var(--bg) 94%, black)", backdropFilter: "blur(16px)" }}>
+      style={{ background: "color-mix(in srgb, var(--bg) 78%, transparent)", WebkitBackdropFilter: "blur(30px) saturate(150%)", backdropFilter: "blur(30px) saturate(150%)" }}>
       {/* фоновое свечение и частицы */}
       <div className="pointer-events-none absolute inset-0" style={{ background: `radial-gradient(700px 500px at 50% 42%, color-mix(in srgb, ${phaseColor} 10%, transparent), transparent 70%)` }} />
       {[12, 28, 47, 63, 81, 90].map((x, i) => (

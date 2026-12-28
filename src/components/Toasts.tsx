@@ -19,7 +19,7 @@ function ToastItem({ toast }: { toast: Toast }) {
 
   const tone = TONE[toast.tone];
   return (
-    <div className="anim-toast card pointer-events-auto flex items-center gap-2.5 py-2.5 pl-3.5 pr-2" style={{ boxShadow: "var(--shadow)", borderColor: `color-mix(in srgb, ${tone.color} 30%, var(--line))` }}>
+    <div className="anim-toast card pointer-events-auto flex items-center gap-2.5 py-2.5 pl-3.5 pr-2" style={{ borderColor: `color-mix(in srgb, ${tone.color} 28%, var(--glass-border))` }}>
       <span style={{ color: tone.color }}>{tone.icon}</span>
       <span className="max-w-[300px] text-[14px] font-medium leading-snug">{toast.text}</span>
       {toast.undo && state.lastDeleted.length > 0 && (

@@ -56,8 +56,8 @@ export default function TimelineView() {
       <div className="card min-h-0 flex-1 overflow-auto">
         <div style={{ minWidth: 150 + DAYS * COL, position: "relative" }}>
           {/* Шапка дней */}
-          <div className="sticky top-0 z-20 flex border-b" style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}>
-            <div className="sticky left-0 z-10 w-[150px] flex-none border-r px-3 py-2 label" style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}>Проект</div>
+          <div className="sticky top-0 z-20 flex border-b" style={{ background: "var(--glass-bg-strong)", borderColor: "var(--glass-border)", WebkitBackdropFilter: "blur(14px) saturate(150%)", backdropFilter: "blur(14px) saturate(150%)" }}>
+            <div className="sticky left-0 z-10 w-[150px] flex-none border-r px-3 py-2 label" style={{ background: "var(--glass-bg-strong)", borderColor: "var(--glass-border)", WebkitBackdropFilter: "blur(14px) saturate(150%)", backdropFilter: "blur(14px) saturate(150%)" }}>Проект</div>
             {days.map((d) => {
               const wd = new Date(d).getDay();
               const isToday = d === today;
@@ -92,7 +92,7 @@ export default function TimelineView() {
                 const overdue = t.due! < Date.now();
                 return (
                   <div key={t.id} className="flex items-stretch" style={{ height: 40 }}>
-                    <div className="sticky left-0 z-10 flex w-[150px] flex-none items-center gap-2 border-r px-3" style={{ background: "var(--bg-2)", borderColor: "var(--line)" }}>
+                    <div className="sticky left-0 z-10 flex w-[150px] flex-none items-center gap-2 border-r px-3" style={{ background: "var(--glass-bg-strong)", borderColor: "var(--glass-border)", WebkitBackdropFilter: "blur(14px) saturate(150%)", backdropFilter: "blur(14px) saturate(150%)" }}>
                       {ti === 0 ? (
                         <>
                           {g.project ? <ProjectIcon project={g.project} size={13} /> : <span className="h-2 w-2 rounded-full" style={{ background: "var(--faint)" }} />}

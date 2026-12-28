@@ -233,7 +233,7 @@ export default function CalendarView() {
             return (
               <div
                 key={day}
-                className={`flex min-h-[220px] flex-col rounded-xl border p-1.5 transition-all ${overDay === day ? "drag-over" : ""}`}
+                className={`cal-week-col flex min-h-[220px] flex-col rounded-xl border p-1.5 transition-all ${overDay === day ? "drag-over" : ""}`}
                 style={{
                   borderColor: isSel ? "color-mix(in srgb, var(--accent) 55%, transparent)" : isToday ? "color-mix(in srgb, var(--accent) 28%, transparent)" : "var(--line)",
                   background: isToday ? "color-mix(in srgb, var(--accent) 7%, var(--glass-bg-strong))" : "var(--glass-bg-strong)",

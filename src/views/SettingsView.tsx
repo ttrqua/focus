@@ -12,6 +12,7 @@ import { Toggle } from "../components/ui";
 import { download, toJSON, toCSV, toMarkdown, importNative, importTodoist, importTrello, importNotionCSV, importGenericCSV, importThings } from "../utils/io";
 import { relTime } from "../utils/date";
 import MicTest from "../components/MicTest";
+import { playChime } from "../utils/sound";
 
 type ImportMode = "native" | "csv" | "todoist" | "trello" | "notion" | "things";
 type Tab = "appearance" | "pomodoro" | "voice" | "notify" | "data" | "system";
@@ -232,12 +233,29 @@ export default function SettingsView() {
               <div className="mt-2">
                 <Row
                   label="Liquid Glass"
-                  sub="полупрозрачные «стеклянные» панели с размытием фона в духе iOS; выключите для плотных поверхностей"
+                  sub="стеклянные поверхности с размытием, бликами и лёгкой полупрозрачностью; выключите для плотных"
                   control={<Toggle checked={s.glass} onChange={(v) => set({ glass: v })} label="Liquid Glass" />}
                 />
                 <Row label="Доска и таймлайн" sub="дополнительные виды задач (включены по умолчанию)" control={<Toggle checked={s.extraViews} onChange={(v) => set({ extraViews: v })} label="Доска и таймлайн" />} />
                 <Row label="Достижения и серии" sub="счётчик дней, карта активности, награды" control={<Toggle checked={s.gamification} onChange={(v) => set({ gamification: v })} label="Достижения и серии" />} />
-                <Row label="Звуковые эффекты" sub="завершение задачи, помодоро, напоминания" control={<Toggle checked={s.sound} onChange={(v) => set({ sound: v })} label="Звуковые эффекты" />} />
+                <Row
+                  label="Звуковые эффекты"
+                  sub="мягкие стеклянные отклики: задачи, помодоро, напоминания"
+                  control={
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-outline !h-8 !px-2.5 !text-[12px]"
+                        disabled={!s.sound}
+                        onClick={() => playChime()}
+                        title="Прослушать звук"
+                      >
+                        Прослушать
+                      </button>
+                      <Toggle checked={s.sound} onChange={(v) => set({ sound: v })} label="Звуковые эффекты" />
+                    </div>
+                  }
+                />
               </div>
             </Card>
 

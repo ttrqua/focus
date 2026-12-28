@@ -86,11 +86,8 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="anim-fade fixed inset-0 z-[70] flex justify-center px-4"
+      className="glass-scrim anim-fade fixed inset-0 z-[70] flex justify-center px-4"
       style={{
-        background: "var(--scrim)",
-        WebkitBackdropFilter: "blur(8px)",
-        backdropFilter: "blur(8px)",
         alignItems: top ? "flex-start" : "center",
         paddingTop: top ? "12vh" : 0,
       }}
