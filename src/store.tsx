@@ -6,7 +6,7 @@ import { buildSeed, DEFAULT_SETTINGS, SEED_PROJECTS } from "./seed";
 import { download as saveFile } from "./utils/io";
 import { record, undo } from "./utils/history";
 import { loadFolder, pickFolder, unlockFolder, writeToFolder } from "./utils/folderBackup";
-import { dayKey, atTime, addDays, startOfDay, nextOccurrence, fmtDate, fmtTime, DAY } from "./utils/date";
+import { dayKey, atTime, addDays, startOfDay, nextRecurrence, fmtDate, fmtTime, DAY } from "./utils/date";
 import { buildDaily, achStats, ACHIEVEMENTS, buildDigest } from "./utils/analytics";
 import { setSoundEnabled, playDone, playChime, playClick } from "./utils/sound";
 import type { ParsedTask } from "./parser";
@@ -244,12 +244,51 @@ type Action =
   | { type: "tasks/move"; ids: string[]; days: number | null }
   | { type: "tasks/patch"; ids: string[]; patch: Partial<Task> }
   | { type: "tasks/done"; ids: string[] }
+  | { type: "tasks/status"; ids: string[]; status: Status }
+  | { type: "tasks/tags"; ids: string[]; add?: string; remove?: string }
+  | { type: "task/snooze"; id: string; minutes: number }
+  | { type: "task/skip"; id: string }
+  | { type: "task/plan"; ids: string[]; planDate: number | null }
   | { type: "project/update"; id: string; patch: Partial<Project> }
+  | { type: "project/move"; id: string; dir: -1 | 1 }
   | { type: "tag/rename"; from: string; to: string | null }
+  | { type: "savedFilter/add"; filter: import("./types").SavedFilter }
+  | { type: "savedFilter/delete"; id: string }
   | { type: "select"; id: string }
   | { type: "undo" };
 
 const resetSubtasks = (subs: Subtask[]): Subtask[] => subs.map((s) => ({ ...s, id: uid(), done: false, children: resetSubtasks(s.children) }));
+
+/** Экземпляр следующего повторения. null — серия на паузе, закончилась по дате или без срока. */
+function recurrenceClone(task: Task, now: number): { clone: Task; nd: number } | null {
+  if (!task.recurrence || !task.due) return null;
+  const nd = nextRecurrence(task.due, task.recurrence);
+  if (nd == null) return null;
+  const clone: Task = {
+    ...task, id: uid(), status: "todo", completedAt: null, createdAt: now, due: nd,
+    planDate: task.planDate != null ? startOfDay(nd) : (task.planDate ?? null),
+    reminderAt: null, reminderRepeatMin: null,
+    order: task.order - 0.5, trackedSec: 0, entries: [], rescheduleCount: 0, archived: false,
+    subtasks: resetSubtasks(task.subtasks),
+  };
+  return { clone, nd };
+}
+
+function completeRecurring(task: Task, next: AppState, now: number): AppState {
+  if (!task.recurrence || !task.due) return next;
+  const res = recurrenceClone(task, now);
+  if (!res) {
+    // Серия закончилась по дате окончания или стоит на паузе — просто завершаем без клона.
+    return task.recurrence.until != null
+      ? pushToast(next, "Серия повторений завершена", "info")
+      : next;
+  }
+  return pushToast(
+    { ...next, tasks: [res.clone, ...next.tasks] },
+    `Повтор создан → ${fmtDate(res.nd)}${task.hasTime ? " " + fmtTime(res.nd) : ""}`,
+    "info"
+  );
+}
 
 function closeTrackers(t: Task, now = Date.now()): Task {
   let added = 0;
@@ -311,6 +350,10 @@ function reducer(state: AppState, a: Action): AppState {
         tasks: state.tasks.map((t) => {
           if (t.id !== a.id) return t;
           let nextT: Task = { ...t, ...a.patch };
+          // Снятие дедлайна убирает и всё, что к нему привязано.
+          if (a.patch.due === null) {
+            nextT = { ...t, ...a.patch, hasTime: false, reminderMin: null, reminderAt: null, reminderRepeatMin: null };
+          }
           if (a.patch.due != null && t.due != null && a.patch.due > t.due) {
             nextT = { ...nextT, rescheduleCount: (t.rescheduleCount ?? 0) + 1 };
           }
@@ -331,16 +374,7 @@ function reducer(state: AppState, a: Action): AppState {
             : t
         ),
       };
-      if (toDone && task.recurrence && task.due) {
-        const nd = nextOccurrence(task.due, task.recurrence);
-        const clone: Task = {
-          ...task, id: uid(), status: "todo", completedAt: null, createdAt: now,
-          due: nd, order: task.order - 0.5, trackedSec: 0, entries: [], rescheduleCount: 0,
-          subtasks: resetSubtasks(task.subtasks),
-        };
-        next = { ...next, tasks: [clone, ...next.tasks] };
-        next = pushToast(next, `Повтор создан → ${fmtDate(nd)}${task.hasTime ? " " + fmtTime(nd) : ""}`, "info");
-      }
+      if (toDone) next = completeRecurring(task, next, now);
       return next;
     }
     case "task/status": {
@@ -359,17 +393,36 @@ function reducer(state: AppState, a: Action): AppState {
       };
       // Завершение повторяющейся задачи через статус (доска/канбан/меню) тоже
       // создаёт следующий экземпляр — так же, как обычный чекбокс (task/toggle).
-      if (toDone && task.recurrence && task.due) {
-        const nd = nextOccurrence(task.due, task.recurrence);
-        const clone: Task = {
-          ...task, id: uid(), status: "todo", completedAt: null, createdAt: now,
-          due: nd, order: task.order - 0.5, trackedSec: 0, entries: [], rescheduleCount: 0,
-          subtasks: resetSubtasks(task.subtasks),
-        };
-        next = { ...next, tasks: [clone, ...next.tasks] };
-        next = pushToast(next, `Повтор создан → ${fmtDate(nd)}${task.hasTime ? " " + fmtTime(nd) : ""}`, "info");
-      }
+      if (toDone) next = completeRecurring(task, next, now);
       return next;
+    }
+    case "task/skip": {
+      const task = state.tasks.find((t) => t.id === a.id);
+      if (!task || !task.recurrence || !task.due) return state;
+      const nd = nextRecurrence(task.due, task.recurrence);
+      if (nd == null) {
+        return pushToast({ ...state, tasks: state.tasks.map((t) => (t.id === task.id ? { ...t, recurrence: { ...task.recurrence!, paused: true } } : t)) }, "Следующего повторения нет — серия поставлена на паузу", "warn");
+      }
+      return pushToast(
+        {
+          ...state,
+          tasks: state.tasks.map((t) => (t.id === task.id
+            ? { ...t, due: nd, planDate: t.planDate != null ? startOfDay(nd) : (t.planDate ?? null), reminderAt: null, completedAt: null }
+            : t)),
+        },
+        `Повтор пропущен → ${fmtDate(nd)}${task.hasTime ? " " + fmtTime(nd) : ""}`,
+        "ok"
+      );
+    }
+    case "task/snooze": {
+      const task = state.tasks.find((t) => t.id === a.id);
+      if (!task) return state;
+      const at = Date.now() + Math.max(1, a.minutes) * 60_000;
+      return pushToast(
+        { ...state, tasks: state.tasks.map((t) => (t.id === task.id ? { ...t, reminderAt: at, reminderMin: null } : t)) },
+        `Напоминание отложено на ${a.minutes} мин: ${task.title} · в ${fmtTime(at)}`,
+        "info"
+      );
     }
     case "task/delete": {
       const now = Date.now();
@@ -607,20 +660,31 @@ function reducer(state: AppState, a: Action): AppState {
       return pushToast({ ...state, selection: [], tasks: state.tasks.map((t) => {
         if (!a.ids.includes(t.id)) return t;
         if (day === null) {
-          return t.due === null ? t : { ...t, due: null, hasTime: false, reminderMin: null };
+          return t.due === null && t.reminderAt == null && t.reminderRepeatMin == null
+            ? t
+            : { ...t, due: null, hasTime: false, reminderMin: null, reminderAt: null, reminderRepeatMin: null };
         }
         const old = t.due && t.hasTime ? new Date(t.due) : null;
         const due = atTime(day, old?.getHours() ?? 18, old?.getMinutes() ?? 0);
         const nextT: Task = { ...t, due };
-        if (t.due !== null && due > t.due) nextT.rescheduleCount = (t.rescheduleCount ?? 0) + 1;
+        // Перенос задачи из плана на другой день: план следует за сроком, а перенос учитывается.
+        if (t.planDate != null) {
+          const prevPlan = startOfDay(t.planDate);
+          const nextPlan = startOfDay(day);
+          nextT.planDate = nextPlan;
+          if (nextPlan > prevPlan) nextT.rescheduleCount = (t.rescheduleCount ?? 0) + 1;
+        } else if (t.due !== null && due > t.due) {
+          nextT.rescheduleCount = (t.rescheduleCount ?? 0) + 1;
+        }
         return nextT;
       }) }, a.days === null ? "Срок снят" : `Перенесено ${a.days === 0 ? "на сегодня" : a.days === 1 ? "на завтра" : "на неделю вперёд"}`, "ok");
     }
     case "tasks/patch": {
       const now = Date.now();
+      const alive = new Set(state.tasks.map((t) => t.id));
       return {
         ...state,
-        selection: [],
+        selection: state.selection.filter((id) => alive.has(id)),
         tasks: state.tasks.map((t) => {
           if (!a.ids.includes(t.id)) return t;
           let nextT: Task = { ...t, ...a.patch };
@@ -636,6 +700,50 @@ function reducer(state: AppState, a: Action): AppState {
       const next = a.ids.reduce((acc, id) => (acc.tasks.find((t) => t.id === id)?.status !== "done" ? reducer(acc, { type: "task/toggle", id }) : acc), state);
       return { ...next, selection: [] };
     }
+    case "tasks/status": {
+      const next = a.ids.reduce((acc, id) => (acc.tasks.some((t) => t.id === id) ? reducer(acc, { type: "task/status", id, status: a.status }) : acc), state);
+      return next;
+    }
+    case "tasks/tags": {
+      const add = a.add?.trim().replace(/^#/, "").toLowerCase();
+      const remove = a.remove?.trim().replace(/^#/, "").toLowerCase();
+      return {
+        ...pushToast(state, add ? `Тег #${add} добавлен` : remove ? `Тег #${remove} снят` : "Теги обновлены", "ok"),
+        tasks: state.tasks.map((t) => {
+          if (!a.ids.includes(t.id)) return t;
+          let tags = t.tags;
+          if (add && !tags.includes(add)) tags = [...tags, add];
+          if (remove) tags = tags.filter((x) => x !== remove);
+          return { ...t, tags };
+        }),
+      };
+    }
+    case "task/plan": {
+      const planDate = a.planDate === null ? null : startOfDay(a.planDate);
+      return pushToast(
+        {
+          ...state,
+          tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? { ...t, planDate } : t)),
+        },
+        planDate === null ? "Убрано из плана дня" : `Запланировано на ${fmtDate(planDate)}`,
+        "ok"
+      );
+    }
+    case "project/move": {
+      const ordered = state.projects.slice().sort((x, y) => (x.order ?? 1e12) - (y.order ?? 1e12));
+      const idx = ordered.findIndex((p) => p.id === a.id);
+      const swap = idx + a.dir;
+      if (idx < 0 || swap < 0 || swap >= ordered.length) return state;
+      [ordered[idx], ordered[swap]] = [ordered[swap], ordered[idx]];
+      const orderMap = new Map(ordered.map((p, i) => [p.id, i]));
+      return { ...state, projects: state.projects.map((p) => ({ ...p, order: orderMap.get(p.id) ?? p.order ?? 0 })) };
+    }
+    case "savedFilter/add": {
+      const sameName = state.savedFilters.filter((f) => f.name.toLowerCase() !== a.filter.name.toLowerCase());
+      return pushToast({ ...state, savedFilters: [a.filter, ...sameName].slice(0, 30) }, `Фильтр «${a.filter.name}» сохранён`, "ok");
+    }
+    case "savedFilter/delete":
+      return { ...state, savedFilters: state.savedFilters.filter((f) => f.id !== a.id) };
     case "project/update":
       return { ...state, projects: state.projects.map((p) => (p.id === a.id ? { ...p, ...a.patch } : p)) };
     case "tag/rename": {
@@ -656,7 +764,8 @@ function reducer(state: AppState, a: Action): AppState {
 
 const UNDOABLE = new Set<Action["type"]>([
   "task/add", "task/update", "task/toggle", "task/status", "task/delete", "task/restore", "task/purge", "task/archive", "task/reorder",
-  "project/add", "project/update", "project/delete", "tag/rename", "tasks/move", "tasks/patch", "tasks/done",
+  "project/add", "project/update", "project/delete", "project/move", "tag/rename",
+  "tasks/move", "tasks/patch", "tasks/done", "tasks/status", "tasks/tags", "task/skip", "task/snooze", "task/plan",
   "note/add", "note/update", "note/delete", "note/restore", "note/purge", "note/togglePin",
   "import", "clear", "demo/load", "demo/remove", "data/restore",
   "track/addEntry", "track/updateEntry", "track/deleteEntry", "track/setTotal",
@@ -677,7 +786,9 @@ function freshState(): AppState {
     settings: DEFAULT_SETTINGS,
     pomo: { phase: "focus", running: false, endsAt: null, remaining: DEFAULT_SETTINGS.focusMin * 60, taskId: null, cycle: 0 },
     focusMode: false,
-    section: { kind: "today" }, view: "list", search: "", sort: "smart", statusFilter: null, showDone: true,
+    section: { kind: "today" }, view: "list", search: "", sort: "smart",
+    statusFilter: null, showDone: true,
+    priorityFilter: null, projectFilter: null, tagFilter: null, overdueOnly: false, noDateOnly: false, savedFilters: [],
     selectedTaskId: null, selectedNoteId: null, capture: null,
     paletteOpen: false, paletteMode: "all", voiceOpen: false, sidebarOpen: false,
     toasts: [], lastDeleted: [], lastVoiceText: "",
@@ -703,6 +814,23 @@ function restorePomo(state: AppState): AppState {
   }
 }
 
+const normalizeProject = (p: Project, i: number): Project => ({
+  description: "", goal: "", deadline: null, archived: false, createdAt: Date.now(), ...p,
+  order: typeof p.order === "number" ? p.order : i,
+});
+
+const normalizeTask = (t: Task): Task => ({
+  ...t,
+  tags: Array.isArray(t.tags) ? t.tags : [],
+  subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+  entries: Array.isArray(t.entries) ? t.entries : [],
+  reminderAt: t.reminderAt ?? null,
+  reminderRepeatMin: t.reminderRepeatMin ?? null,
+  planDate: t.planDate ?? null,
+  startDate: t.startDate ?? null,
+  rescheduleCount: t.rescheduleCount ?? 0,
+});
+
 function loadState(): AppState {
   const base = freshState();
   const current = storage.getItem(LS_KEY);
@@ -713,9 +841,10 @@ function loadState(): AppState {
       if (saved && Array.isArray(saved.tasks) && Array.isArray(saved.projects)) {
         return restorePomo({
           ...base,
-          tasks: saved.tasks, projects: saved.projects,
+          tasks: saved.tasks.map(normalizeTask), projects: saved.projects.map(normalizeProject),
           notes: Array.isArray(saved.notes) ? saved.notes : [],
           sessions: saved.sessions ?? [], backups: saved.backups ?? [], unlocked: saved.unlocked ?? {},
+          savedFilters: Array.isArray(saved.savedFilters) ? saved.savedFilters : [],
           settings: { ...DEFAULT_SETTINGS, ...(saved.settings ?? {}), ...(current ? {} : { theme: "light" as const, accent: "blue" }) },
           view: saved.view ?? "list", sort: saved.sort ?? "smart",
         });
@@ -723,16 +852,16 @@ function loadState(): AppState {
       throw new Error("неизвестный формат");
     } catch {
       try { storage.setItem("fokus-corrupt-" + Date.now(), raw); } catch { /* ignore */ }
-      return pushToast({ ...base, projects: SEED_PROJECTS }, "Не удалось прочитать сохранённые задачи. Восстановите их из копии в настройках", "danger");
+      return pushToast({ ...base, projects: SEED_PROJECTS.map((p, i) => ({ ...p, order: i })) }, "Не удалось прочитать сохранённые задачи. Восстановите их из копии в настройках", "danger");
     }
   }
-  return { ...base, projects: SEED_PROJECTS };
+  return { ...base, projects: SEED_PROJECTS.map((p, i) => ({ ...p, order: i })) };
 }
 
 function persist(state: AppState): boolean {
   try {
-    const { tasks, projects, notes, sessions, backups, unlocked, settings, view, sort } = state;
-    storage.setItem(LS_KEY, JSON.stringify({ tasks, projects, notes, sessions, backups, unlocked, settings, view, sort }));
+    const { tasks, projects, notes, sessions, backups, unlocked, settings, view, sort, savedFilters } = state;
+    storage.setItem(LS_KEY, JSON.stringify({ tasks, projects, notes, sessions, backups, unlocked, settings, view, sort, savedFilters }));
     storage.setItem(POMO_KEY, JSON.stringify(state.pomo));
     return storageAvailable();
   } catch {
@@ -781,15 +910,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const minOrder = Math.min(0, ...ref.current.tasks.map((t) => t.order));
       const task: Task = {
         id: uid(), notes: "", status: "todo", priority: 4, projectId: null,
-        tags: [], due: null, hasTime: false, reminderMin: null, recurrence: null, estimateMin: null,
+        tags: [], due: null, hasTime: false, reminderMin: null, reminderAt: null, reminderRepeatMin: null,
+        recurrence: null, estimateMin: null, planDate: null, startDate: null,
         subtasks: [], createdAt: Date.now(), completedAt: null, archived: false, deletedAt: null,
-        order: minOrder - 1, trackedSec: 0, entries: [], ...input,
+        order: minOrder - 1, trackedSec: 0, entries: [], rescheduleCount: 0, ...input,
       };
       dispatch({ type: "task/add", task });
       const start = startOfDay(Date.now());
-      if (task.status !== "done" && task.due !== null && task.due >= start && task.due < start + DAY) {
+      if (task.status !== "done" && (task.planDate != null && task.planDate < start + DAY || task.due !== null && task.due >= start && task.due < start + DAY)) {
         const n = ref.current.tasks.filter((t) =>
-          !t.deletedAt && !t.archived && t.status !== "done" && t.due !== null && t.due >= start && t.due < start + DAY
+          !t.deletedAt && !t.archived && t.status !== "done" &&
+          ((t.planDate != null && t.planDate >= start && t.planDate < start + DAY) || (t.due !== null && t.due >= start && t.due < start + DAY))
         ).length + 1;
         if (n >= 5) toast(`Это уже ${n}-я задача на сегодня — может, хватит?`, "info");
       }
@@ -809,12 +940,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const addParsed = (p: ParsedTask): Task => {
       const projectId = p.project ? ensureProject(p.project) : null;
       const sec = ref.current.section;
-      const today = new Date(); today.setHours(18, 0, 0, 0);
-      const due = p.due ?? (sec.kind === "today" ? today.getTime() : null);
+      // «Сегодня» — это план на сегодня, а не дедлайн: задача без даты получает planDate.
+      const planDate = !p.due && sec.kind === "today" ? startOfDay(Date.now()) : null;
       return addTask({
-        title: p.title || "Новая задача", due, hasTime: p.due ? p.hasTime : false, priority: p.priority,
+        title: p.title || "Новая задача", due: p.due ?? null, hasTime: p.due ? p.hasTime : false, priority: p.priority,
         tags: p.tags, projectId: projectId ?? (sec.kind === "project" ? sec.id : null),
-        recurrence: p.recurrence, estimateMin: p.estimateMin,
+        recurrence: p.recurrence, estimateMin: p.estimateMin, planDate,
         reminderMin: p.due && p.hasTime ? 0 : null,
       });
     };
@@ -830,6 +961,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: now,
         updatedAt: now,
         projectId: input.projectId ?? (ref.current.section.kind === "project" ? ref.current.section.id : null),
+        context: input.context ?? null,
         tags: input.tags ?? [],
         pinned: false,
         deletedAt: null,
@@ -877,6 +1009,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         recurrence: p.recurrence,
         estimateMin: p.estimateMin,
         reminderMin: p.due && p.hasTime ? 0 : null,
+        reminderAt: null,
+        reminderRepeatMin: null,
+        planDate: !p.due && sec.kind === "today" ? startOfDay(Date.now()) : null,
         status: "todo",
       };
       dispatch({
@@ -897,8 +1032,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (action === "snooze15") {
         if (t.status === "done") { toast("Задача уже выполнена", "info"); return; }
-        dispatch({ type: "task/update", id: t.id, patch: { due: Date.now() + 15 * 60_000, hasTime: true, reminderMin: 0 } });
-        toast(`Напоминание через 15 минут: ${t.title}`, "info");
+        // Снуз — это абсолютное напоминание; сам срок задачи не трогаем.
+        dispatch({ type: "task/snooze", id: t.id, minutes: 15 });
         return;
       }
       if (action === "tomorrow") {
@@ -910,7 +1045,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const navigate = (s: Section) => dispatch({ type: "ui", patch: { section: s, search: "", sidebarOpen: false, paletteOpen: false } });
+    const navigate = (s: Section) => dispatch({
+      type: "ui",
+      patch: {
+        section: s, search: "", sidebarOpen: false, paletteOpen: false,
+        statusFilter: null, priorityFilter: null, projectFilter: null, tagFilter: null,
+        overdueOnly: false, noDateOnly: false,
+      },
+    });
     const setView = (v: ViewMode) => dispatch({ type: "ui", patch: { view: v } });
 
     /** Общий перенос из голосовых команд и NLU: одинаковая семантика срока и hasTime. */
@@ -1391,7 +1533,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
     const h = setTimeout(save, 250);
     return () => clearTimeout(h);
-  }, [state.tasks, state.projects, state.notes, state.sessions, state.backups, state.unlocked, state.settings, state.view, state.sort,
+  }, [state.tasks, state.projects, state.notes, state.sessions, state.backups, state.unlocked, state.settings, state.view, state.sort, state.savedFilters,
       state.pomo.phase, state.pomo.running, state.pomo.endsAt, state.pomo.taskId, state.pomo.cycle, pausedRemaining]);
 
   useEffect(() => {
@@ -1418,11 +1560,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = state.settings.theme;
+    document.documentElement.dataset.glass = state.settings.glass ? "on" : "off";
     const acc = ACCENTS.find((a) => a.id === state.settings.accent) ?? ACCENTS[0];
     document.documentElement.style.setProperty("--accent", acc.hex);
     document.documentElement.style.setProperty("--accent-ink", acc.ink);
     setSoundEnabled(state.settings.sound);
-  }, [state.settings.theme, state.settings.accent, state.settings.sound]);
+  }, [state.settings.theme, state.settings.accent, state.settings.sound, state.settings.glass]);
 
   useEffect(() => {
     if (!state.pomo.running) return;
@@ -1465,15 +1608,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const check = () => {
       const now = Date.now();
+      const fire = (key: string, text: string) => {
+        if (notified.current.has(key)) return;
+        notified.current.add(key);
+        if (ref.current.settings.notifications) {
+          api.toast(text, "warn");
+          playChime();
+        }
+      };
       for (const t of ref.current.tasks) {
-        if (!t.due || t.reminderMin == null || t.status === "done" || t.deletedAt || t.archived) continue;
-        const fireAt = t.due - t.reminderMin * 60_000;
-        const key = `${t.id}@${Math.round(fireAt)}`;
-        if (fireAt <= now && t.due > now - 60_000 && !notified.current.has(key)) {
-          notified.current.add(key);
-          if (ref.current.settings.notifications) {
-            api.toast(`Напоминание: ${t.title} · в ${fmtTime(t.due)}`, "warn");
-            playChime();
+        if (t.status === "done" || t.deletedAt || t.archived) continue;
+        // 1. Напоминание за N минут до дедлайна.
+        if (t.due && t.reminderMin != null) {
+          const fireAt = t.due - t.reminderMin * 60_000;
+          if (fireAt <= now && t.due > now - 60_000) {
+            fire(`due@${t.id}@${Math.round(fireAt)}`, `Напоминание: ${t.title} · в ${fmtTime(t.due)}`);
+          }
+        }
+        // 2. Абсолютное напоминание (снуз, «напомнить в 15:00»).
+        if (t.reminderAt != null && t.reminderAt <= now && t.reminderAt > now - 12 * 3_600_000) {
+          fire(`abs@${t.id}@${Math.round(t.reminderAt)}`, `Напоминание: ${t.title} · ${fmtTime(t.reminderAt)}`);
+        }
+        // 3. Повторное напоминание о просрочке: бьём по сетке due + k·interval.
+        if (t.due && t.reminderRepeatMin && t.reminderRepeatMin > 0 && t.due <= now) {
+          const step = Math.max(1, t.reminderRepeatMin) * 60_000;
+          const slot = t.due + Math.ceil((now - t.due) / step) * step;
+          if (now - slot < 20_000) {
+            const when = t.hasTime ? ` · срок был в ${fmtTime(t.due)}` : "";
+            fire(`rep@${t.id}@${Math.round(slot)}`, `Просрочено: ${t.title}${when}`);
           }
         }
       }
@@ -1522,47 +1684,90 @@ export function useStore() {
   return v;
 }
 
+/** Сколько дополнительных фильтров (кроме поиска) сейчас включено. */
+export function activeFilterCount(state: AppState): number {
+  return (
+    (state.statusFilter ? 1 : 0) +
+    (state.priorityFilter ? 1 : 0) +
+    (state.projectFilter ? 1 : 0) +
+    (state.tagFilter ? 1 : 0) +
+    (state.overdueOnly ? 1 : 0) +
+    (state.noDateOnly ? 1 : 0)
+  );
+}
+
 export function selectTasks(state: AppState): Task[] {
   const { section, search, showDone } = state;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const todayMs = today.getTime();
+  const today = startOfDay(Date.now());
+  const todayMs = today;
+  const q = search.trim().toLowerCase();
   let list = state.tasks.filter((t) => !t.deletedAt);
+
   if (section.kind === "archive") list = list.filter((t) => t.archived || t.status === "done");
   else list = list.filter((t) => !t.archived);
-  switch (section.kind) {
-    case "today":
-      list = list.filter((t) => (t.due !== null && t.due < todayMs + 86_400_000) || (t.status === "done" && t.completedAt && t.completedAt >= todayMs));
-      break;
-    case "upcoming":
-      list = list.filter((t) => t.due !== null && t.due >= todayMs);
-      break;
-    case "project":
-      list = list.filter((t) => t.projectId === section.id);
-      break;
-    case "tag":
-      list = list.filter((t) => t.tags.includes(section.name));
-      break;
+
+  if (q) {
+    // Глобальный поиск из верхней панели: ищем по всем разделам, а не только по открытому.
+    const projectName = (t: Task) => state.projects.find((p) => p.id === t.projectId)?.name.toLowerCase() ?? "";
+    list = list.filter((t) =>
+      t.title.toLowerCase().includes(q) ||
+      (t.notes ?? "").toLowerCase().includes(q) ||
+      t.tags.some((tag) => tag.toLowerCase().includes(q)) ||
+      projectName(t).includes(q)
+    );
+  } else {
+    switch (section.kind) {
+      case "today":
+        list = list.filter((t) =>
+          (t.planDate != null && t.planDate < todayMs + DAY) ||
+          (t.due !== null && t.due < todayMs + DAY) ||
+          (t.status === "done" && t.completedAt !== null && t.completedAt >= todayMs)
+        );
+        break;
+      case "upcoming":
+        list = list.filter((t) =>
+          (t.due !== null && t.due >= todayMs + DAY) ||
+          (t.planDate != null && t.planDate >= todayMs + DAY)
+        );
+        break;
+      case "someday":
+        list = list.filter((t) => t.due === null && t.planDate === null && t.status !== "done");
+        break;
+      case "project":
+        list = list.filter((t) => t.projectId === section.id);
+        break;
+      case "tag":
+        list = list.filter((t) => t.tags.includes(section.name));
+        break;
+    }
   }
+
   if (state.statusFilter) list = list.filter((t) => t.status === state.statusFilter);
-  if (!showDone && state.statusFilter !== "done" && section.kind !== "archive") list = list.filter((t) => t.status !== "done");
-  if (search.trim()) {
-    const q = search.toLowerCase();
-    list = list.filter((t) => t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q) || t.tags.some((tag) => tag.includes(q)));
+  if (state.priorityFilter) list = list.filter((t) => t.priority === state.priorityFilter);
+  if (state.projectFilter) {
+    list = state.projectFilter === "none"
+      ? list.filter((t) => t.projectId === null)
+      : list.filter((t) => t.projectId === state.projectFilter);
   }
+  if (state.tagFilter) list = list.filter((t) => t.tags.includes(state.tagFilter!));
+  if (state.overdueOnly) list = list.filter((t) => t.due !== null && t.due < Date.now() && t.status !== "done");
+  if (state.noDateOnly) list = list.filter((t) => t.due === null && (t.planDate === null || t.planDate === undefined));
+  if (!showDone && state.statusFilter !== "done" && section.kind !== "archive") list = list.filter((t) => t.status !== "done");
   return sortTasks(list, state.sort);
 }
 
 export function sortTasks(list: Task[], sort: AppState["sort"]): Task[] {
   const arr = [...list];
+  const when = (t: Task) => t.due ?? t.planDate ?? Infinity;
   switch (sort) {
-    case "priority": return arr.sort((a, b) => a.priority - b.priority || (a.due ?? Infinity) - (b.due ?? Infinity));
-    case "due": return arr.sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
+    case "priority": return arr.sort((a, b) => a.priority - b.priority || when(a) - when(b));
+    case "due": return arr.sort((a, b) => when(a) - when(b));
     case "created": return arr.sort((a, b) => b.createdAt - a.createdAt);
     case "manual": return arr.sort((a, b) => a.order - b.order);
     default:
       return arr.sort((a, b) => {
         const ad = a.status === "done" ? 1 : 0, bd = b.status === "done" ? 1 : 0;
-        return ad - bd || a.priority - b.priority || (a.due ?? Infinity) - (b.due ?? Infinity) || a.order - b.order;
+        return ad - bd || a.priority - b.priority || when(a) - when(b) || a.order - b.order;
       });
   }
 }
@@ -1573,7 +1778,10 @@ export function selectNotes(state: AppState, query = ""): Note[] {
   if (q) {
     list = list.filter((n) =>
       (n.title || "").toLowerCase().includes(q) ||
-      (n.content || "").toLowerCase().includes(q)
+      (n.content || "").toLowerCase().includes(q) ||
+      (n.context || "").toLowerCase().includes(q) ||
+      (n.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
+      (state.projects.find((p) => p.id === n.projectId)?.name.toLowerCase() ?? "").includes(q)
     );
   }
   return [...list].sort((a, b) => {

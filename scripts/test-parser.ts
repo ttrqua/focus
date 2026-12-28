@@ -1,6 +1,6 @@
 import { parseTask, parseCommand, COMMAND_HINTS } from "../src/parser";
 import { parseVoiceCommand } from "../src/voiceCommands";
-import { nextOccurrence, startOfDay, addDays, atTime, DAY } from "../src/utils/date";
+import { nextOccurrence, nextRecurrence, startOfDay, addDays, atTime, DAY } from "../src/utils/date";
 import { parseCSV, toCSV, importGenericCSV, importThings, importNative } from "../src/utils/io";
 import { buildPeriodReport, buildDigest } from "../src/utils/analytics";
 import type { FocusSession, Project, Task } from "../src/types";
@@ -106,6 +106,12 @@ console.log("nextOccurrence:");
   ok(![0, 6].includes(new Date(wd).getDay()), "weekdays не выходные");
   const d3 = nextOccurrence(now, { kind: "custom", interval: 3 });
   ok(startOfDay(d3) === addDays(startOfDay(Math.max(now, Date.now())), 3), "custom +3");
+  const jan31 = new Date(2027, 0, 31, 9, 0).getTime();
+  const feb = nextOccurrence(jan31, { kind: "monthly", monthDay: 31 });
+  ok(new Date(feb).getMonth() === 1 && new Date(feb).getDate() === 28, "monthly: 31-е число клампится в 28 февраля", new Date(feb).toString());
+  ok(nextRecurrence(jan31, { kind: "monthly", monthDay: 31, paused: true }) === null, "пауза серии — следующего нет");
+  ok(nextRecurrence(jan31, { kind: "daily", until: jan31 + DAY / 2 }) === null, "дата окончания серии закрывает повтор");
+  ok(nextRecurrence(jan31, { kind: "daily", until: jan31 + 10 * DAY }) === addDays(jan31, 1), "в пределах даты окончания повтор есть");
 }
 
 console.log("CSV:");

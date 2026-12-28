@@ -27,6 +27,7 @@ import AnalyticsView from "./views/AnalyticsView";
 import SettingsView from "./views/SettingsView";
 import ArchitectureView from "./views/ArchitectureView";
 import NotesView from "./views/NotesView";
+import OverviewView from "./views/OverviewView";
 import { WakeWordListener } from "./wakeWord";
 
 type WakeState = "idle" | "hearing" | "recognizing" | "command" | "disabled";
@@ -114,7 +115,10 @@ function Shell() {
         dispatch({ type: "undo" });
         return;
       }
-      if (e.key === "Escape") dispatch({ type: "ui", patch: { selection: [] } });
+      if (e.key === "Escape") {
+        dispatch({ type: "ui", patch: { selection: [], sidebarOpen: false } });
+        return;
+      }
       if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "n" || e.key === "т") {
         e.preventDefault();
@@ -242,7 +246,7 @@ function Shell() {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [sectionKey, state.view]);
 
-  const view = !state.settings.extraViews && (state.view === "kanban" || state.view === "timeline") ? "list" : state.view;
+  const view = state.view;
   const fullHeight = (taskSection && view !== "list") || state.section.kind === "notes";
 
   return (
@@ -276,6 +280,8 @@ function Shell() {
               ) : (
                 <TimelineView />
               )
+            ) : state.section.kind === "overview" ? (
+              <OverviewView />
             ) : state.section.kind === "analytics" ? (
               <AnalyticsView />
             ) : state.section.kind === "notes" ? (

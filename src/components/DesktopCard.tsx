@@ -16,7 +16,7 @@ export default function DesktopCard() {
       <h3 className="text-[15px] font-extrabold">Приложение Windows</h3>
       <div className="flex items-center gap-3">
         <span className="flex-1 text-[14px]">Запускать вместе с Windows (сразу в трее)</span>
-        <Toggle checked={status.autostart} onChange={(enabled) => void invoke("set_autostart", { enabled }).then(refresh).catch(() => api.toast("Не удалось изменить автозапуск", "danger"))} />
+        <Toggle checked={status.autostart} onChange={(enabled) => void invoke("set_autostart", { enabled }).then(refresh).catch(() => api.toast("Не удалось изменить автозапуск", "danger"))} label="Запускать вместе с Windows" />
       </div>
       <div className="text-[14px]">
         Новая задача из любой программы: <Kbd>Ctrl + Alt + N</Kbd>

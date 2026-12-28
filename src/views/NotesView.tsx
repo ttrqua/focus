@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Trash2, FileText, Pin, PinOff, Search, Eye, Pencil } from "lucide-react";
+import { Plus, Trash2, FileText, Pin, PinOff, Search, Eye, Pencil, X, Folder, Tag } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useStore, selectNotes } from "../store";
@@ -17,7 +17,16 @@ export default function NotesView() {
   );
 
   const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const [tagInput, setTagInput] = useState("");
   const trashed = state.notes.filter((n) => n.deletedAt);
+
+  const addTag = () => {
+    const t = tagInput.trim().replace(/^#/, "").toLowerCase();
+    if (selected && t && !(selected.tags ?? []).includes(t)) {
+      dispatch({ type: "note/update", id: selected.id, patch: { tags: [...(selected.tags ?? []), t] } });
+    }
+    setTagInput("");
+  };
 
   useEffect(() => {
     if (selectedId && state.notes.some((n) => n.id === selectedId && !n.deletedAt)) return;
@@ -122,7 +131,7 @@ export default function NotesView() {
 
   return (
     <div className="flex h-full min-h-0 gap-4">
-      <aside className="flex w-[260px] flex-none flex-col rounded-xl border p-3" style={{ borderColor: "var(--line)", background: "var(--bg-2)" }}>
+      <aside className="glass-panel flex w-[260px] flex-none flex-col rounded-2xl p-3">
         <button className="btn btn-accent mb-3" onClick={createNote}><Plus size={14} />Новая заметка</button>
 
         <div className="relative mb-2">
@@ -130,6 +139,7 @@ export default function NotesView() {
           <input
             className="input !h-8 !pl-8 text-[13px]"
             placeholder="Поиск по заметкам…"
+            aria-label="Поиск по заметкам"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -157,6 +167,18 @@ export default function NotesView() {
               <div className="truncate text-[12px] opacity-70">
                 {n.content.split("\n").find((l) => l.trim()) || "Пустая заметка"}
               </div>
+              {(n.projectId || n.context || (n.tags && n.tags.length > 0)) && (
+                <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px]" style={{ color: "var(--faint)" }}>
+                  {n.projectId && (
+                    <span className="inline-flex items-center gap-0.5">
+                      <Folder size={9} />
+                      {state.projects.find((p) => p.id === n.projectId)?.name ?? "Проект"}
+                    </span>
+                  )}
+                  {n.context && <span className="truncate">@{n.context}</span>}
+                  {(n.tags ?? []).slice(0, 2).map((t) => <span key={t}>#{t}</span>)}
+                </div>
+              )}
               <div className="mt-0.5 text-[11px]" style={{ color: "var(--faint)" }}>{relTime(n.updatedAt)}</div>
             </button>
           ))}
@@ -172,7 +194,7 @@ export default function NotesView() {
         )}
       </aside>
 
-      <section className="min-w-0 flex-1 rounded-xl border p-5" style={{ borderColor: "var(--line)", background: "var(--bg-2)" }}>
+      <section className="glass-panel min-w-0 flex-1 rounded-2xl p-5">
         {selected ? (
           <div className="flex h-full min-h-0 flex-col">
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -181,6 +203,7 @@ export default function NotesView() {
                 className="min-w-0 flex-1 bg-transparent font-display text-[18px] font-bold outline-none"
                 value={selected.title}
                 placeholder="Название заметки"
+                aria-label="Название заметки"
                 onChange={(e) => dispatch({ type: "note/update", id: selected.id, patch: { title: e.target.value } })}
               />
 
@@ -198,19 +221,69 @@ export default function NotesView() {
               </div>
 
               <button
+                type="button"
                 className="icon-btn"
                 title={selected.pinned ? "Открепить" : "Закрепить"}
+                aria-label={selected.pinned ? "Открепить заметку" : "Закрепить заметку"}
+                aria-pressed={!!selected.pinned}
                 onClick={() => togglePin(selected.id)}
               >
                 {selected.pinned ? <PinOff size={15} /> : <Pin size={15} />}
               </button>
               <button
+                type="button"
                 className="icon-btn hover:!text-[var(--danger)]"
                 title="Удалить заметку"
+                aria-label="Удалить заметку"
                 onClick={() => deleteNote(selected.id)}
               >
                 <Trash2 size={15} />
               </button>
+            </div>
+
+            {/* Привязка заметки: проект, контекст, теги */}
+            <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-xl px-2.5 py-2" style={{ background: "var(--bg-3)" }}>
+              <span className="label inline-flex items-center gap-1"><Folder size={11} />Проект</span>
+              <select
+                className="input !h-7 !w-auto !px-2 !text-[12px]"
+                aria-label="Проект заметки"
+                value={selected.projectId ?? ""}
+                onChange={(e) => dispatch({ type: "note/update", id: selected.id, patch: { projectId: e.target.value || null } })}
+              >
+                <option value="">Без проекта</option>
+                {state.projects.filter((p) => !p.archived || p.id === selected.projectId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <span className="label ml-1">Контекст</span>
+              <input
+                className="input !h-7 !w-[130px] !px-2 !text-[12px]"
+                placeholder="дом, работа…"
+                aria-label="Контекст заметки"
+                value={selected.context ?? ""}
+                onChange={(e) => dispatch({ type: "note/update", id: selected.id, patch: { context: e.target.value } })}
+              />
+              <span className="label ml-1 inline-flex items-center gap-1"><Tag size={11} />Теги</span>
+              {(selected.tags ?? []).map((t) => (
+                <span key={t} className="chip" style={{ background: "var(--bg-2)", color: "var(--text)" }}>
+                  #{t}
+                  <button
+                    type="button"
+                    className="ml-0.5 opacity-60 hover:opacity-100"
+                    aria-label={`Убрать тег ${t}`}
+                    onClick={() => dispatch({ type: "note/update", id: selected.id, patch: { tags: (selected.tags ?? []).filter((x) => x !== t) } })}
+                  >
+                    <X size={9} />
+                  </button>
+                </span>
+              ))}
+              <input
+                className="h-6 min-w-[70px] flex-1 bg-transparent font-mono text-[12px] outline-none"
+                placeholder="+ тег ⏎"
+                aria-label="Добавить тег к заметке"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addTag(); } }}
+                onBlur={addTag}
+              />
             </div>
 
             {mode === "edit" ? (

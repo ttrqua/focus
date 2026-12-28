@@ -19,6 +19,9 @@ pub struct Reminder {
     /// Задача, к которой относится напоминание (для кнопок в уведомлении).
     #[serde(default)]
     task_id: Option<String>,
+    /// Если задано — напоминание повторяется каждые `repeat_ms` мс (просроченная задача).
+    #[serde(default)]
+    repeat_ms: Option<f64>,
 }
 
 #[derive(Default)]
@@ -37,6 +40,22 @@ fn fired_path(app: &AppHandle) -> Option<PathBuf> {
 /// Ключ срабатывания: одна и та же задача с перенесённым сроком — это новое напоминание.
 fn fire_key(r: &Reminder) -> String {
     format!("{}@{}", r.id, r.at as i64)
+}
+
+/// Пора ли показывать напоминание `r` в момент `now`.
+/// `fired_at` — когда этот ключ сработал в прошлый раз (для повторяющихся).
+/// Обычное напоминание показывается один раз; повторяющееся — раз в `repeat_ms`.
+fn due_for_fire(r: &Reminder, fired_at: Option<f64>, now: f64) -> bool {
+    if r.at > now {
+        return false;
+    }
+    match r.repeat_ms {
+        Some(ms) if ms > 0.0 => match fired_at {
+            Some(last) => now - last >= ms,
+            None => true,
+        },
+        _ => fired_at.is_none(),
+    }
 }
 
 pub fn spawn(app: AppHandle) {
@@ -62,8 +81,11 @@ pub fn spawn(app: AppHandle) {
             let mut changed = false;
             for r in due {
                 let key = fire_key(&r);
-                if !fired.contains_key(&key) {
-                    fired.insert(key, r.at);
+                let prev = fired.get(&key).copied();
+                if due_for_fire(&r, prev, now) {
+                    // Для повторяющихся храним время последнего показа, для разовых — время срабатывания.
+                    let stamp = if r.repeat_ms.is_some() { now } else { r.at };
+                    fired.insert(key, stamp);
                     crate::notify_task(&app, &r.title, &r.body, r.task_id.as_deref());
                     changed = true;
                 }
@@ -96,6 +118,7 @@ mod tests {
             title: "t".into(),
             body: "b".into(),
             task_id: None,
+            repeat_ms: None,
         }
     }
 
@@ -109,5 +132,24 @@ mod tests {
             fire_key(&reminder("task-1", 1_000.0)),
             fire_key(&reminder("task-1", 1_000.9))
         );
+    }
+
+    #[test]
+    fn one_shot_fires_once() {
+        let r = reminder("task-1", 1_000.0);
+        assert!(!due_for_fire(&r, None, 999.0));
+        assert!(due_for_fire(&r, None, 1_000.0));
+        assert!(!due_for_fire(&r, Some(1_000.0), 9_999.0));
+    }
+
+    #[test]
+    fn repeat_fires_on_interval() {
+        let mut r = reminder("rep@task-1", 1_000.0);
+        r.repeat_ms = Some(60_000.0);
+        assert!(due_for_fire(&r, None, 5_000.0));
+        assert!(!due_for_fire(&r, Some(5_000.0), 64_999.0));
+        assert!(due_for_fire(&r, Some(5_000.0), 65_000.0));
+        // прошлый срок не мешает: повторяющееся напоминание шлётся сразу после перезапуска
+        assert!(due_for_fire(&r, None, 500_000.0));
     }
 }

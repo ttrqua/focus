@@ -3,9 +3,15 @@ export type Status = "todo" | "progress" | "review" | "waiting" | "blocked" | "d
 export type ViewMode = "list" | "kanban" | "calendar" | "timeline";
 
 export interface Recurrence {
-  kind: "daily" | "weekdays" | "weekly" | "custom";
+  kind: "daily" | "weekdays" | "weekly" | "custom" | "monthly";
   interval?: number;
   weekdays?: number[];
+  /** День месяца 1–31 для ежемесячного повтора (31 → последний день короткого месяца). */
+  monthDay?: number;
+  /** Дата окончания серии (включительно), Unix ms. */
+  until?: number | null;
+  /** Серия на паузе: при завершении задачи следующая не создаётся. */
+  paused?: boolean;
 }
 
 export interface Subtask {
@@ -29,11 +35,21 @@ export interface Task {
   priority: Priority;
   projectId: string | null;
   tags: string[];
+  /** Дедлайн — крайний срок (может быть со временем). */
   due: number | null;
   hasTime: boolean;
+  /** Напоминание за N минут до дедлайна. */
   reminderMin: number | null;
+  /** Абсолютное напоминание (например, снуз или «напомнить в 15:00»), Unix ms. */
+  reminderAt?: number | null;
+  /** Повторять напоминание о просроченной задаче каждые N минут. */
+  reminderRepeatMin?: number | null;
   recurrence: Recurrence | null;
   estimateMin: number | null;
+  /** День, на который задача запланирована (начало дня, Unix ms). Не дедлайн. */
+  planDate?: number | null;
+  /** Дата старта работы над задачей (необязательная, начало дня). */
+  startDate?: number | null;
   subtasks: Subtask[];
   createdAt: number;
   completedAt: number | null;
@@ -52,6 +68,12 @@ export interface Project {
   name: string;
   color: string;
   icon: string;
+  description?: string;
+  goal?: string;
+  deadline?: number | null;
+  archived?: boolean;
+  order?: number;
+  createdAt?: number;
 }
 
 export interface FocusSession {
@@ -78,6 +100,8 @@ export interface Note {
   createdAt: number;
   updatedAt: number;
   projectId?: string | null;
+  /** Свободный контекст заметки: встреча, идея, звонок… */
+  context?: string | null;
   tags?: string[];
   pinned?: boolean;
   deletedAt?: number | null;
@@ -85,6 +109,8 @@ export interface Note {
 
 export type Section =
   | { kind: "today" }
+  | { kind: "overview" }
+  | { kind: "someday" }
   | { kind: "all" }
   | { kind: "upcoming" }
   | { kind: "archive" }
@@ -95,11 +121,25 @@ export type Section =
   | { kind: "tag"; name: string }
   | { kind: "notes" };
 
+export interface SavedFilter {
+  id: string;
+  name: string;
+  status: Status | null;
+  priority: Priority | null;
+  projectId: string | null;
+  tag: string | null;
+  overdue: boolean;
+  noDate: boolean;
+  search: string;
+}
+
 export type SortMode = "smart" | "priority" | "due" | "created" | "manual";
 
 export interface Settings {
   theme: "dark" | "light";
   accent: string;
+  /** Liquid Glass: полупрозрачные поверхности и размытие фона. */
+  glass: boolean;
   sound: boolean;
   notifications: boolean;
   whisperModel: "tiny" | "base" | "small";
@@ -117,6 +157,8 @@ export interface Settings {
   gamification: boolean;
   handsFree: boolean;
   wakeSilenceSec: number;
+  /** Доступное время на планирование дня, минут. */
+  dayCapacityMin: number;
 }
 
 export interface PomoState {
@@ -150,6 +192,13 @@ export interface AppState {
   search: string;
   sort: SortMode;
   statusFilter: Status | null;
+  priorityFilter: Priority | null;
+  /** "none" — без проекта. */
+  projectFilter: string | null;
+  tagFilter: string | null;
+  overdueOnly: boolean;
+  noDateOnly: boolean;
+  savedFilters: SavedFilter[];
   showDone: boolean;
   selectedTaskId: string | null;
   paletteOpen: boolean;
@@ -188,24 +237,27 @@ export const PRIORITY_META: Record<Priority, { label: string; color: string }> =
 };
 
 export const ACCENTS: { id: string; name: string; hex: string; ink: string }[] = [
-  { id: "blue", name: "Синий", hex: "#3b6ef6", ink: "#ffffff" },
+  { id: "blue", name: "Синий", hex: "#2f62e8", ink: "#ffffff" },
   { id: "lime", name: "Лайм", hex: "#a8e63c", ink: "#10150a" },
   { id: "amber", name: "Янтарь", hex: "#ffb224", ink: "#1a1204" },
-  { id: "coral", name: "Коралл", hex: "#ff5d6c", ink: "#ffffff" },
+  { id: "coral", name: "Коралл", hex: "#ff7a86", ink: "#2a0a0d" },
   { id: "cyan", name: "Циан", hex: "#2fd4e6", ink: "#04181b" },
   { id: "violet", name: "Ирис", hex: "#a78bfa", ink: "#14082e" },
-  { id: "magenta", name: "Магента", hex: "#f45bb5", ink: "#ffffff" },
+  { id: "magenta", name: "Магента", hex: "#f45bb5", ink: "#2e0a20" },
 ];
 
 export const RECURRENCE_LABEL = (r: Recurrence | null): string => {
   if (!r) return "Без повтора";
   const days = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+  let base: string;
   switch (r.kind) {
-    case "daily": return "Каждый день";
-    case "weekdays": return "По будням";
-    case "weekly": return r.weekdays?.length ? "По " + r.weekdays.map((d) => days[d]).join(", ") : "Каждую неделю";
-    case "custom": return `Каждые ${r.interval ?? 2} дн.`;
+    case "daily": base = "Каждый день"; break;
+    case "weekdays": base = "По будням"; break;
+    case "weekly": base = r.weekdays?.length ? "По " + r.weekdays.map((d) => days[d]).join(", ") : "Каждую неделю"; break;
+    case "custom": base = `Каждые ${r.interval ?? 2} дн.`; break;
+    case "monthly": base = `Ежемесячно, ${r.monthDay ?? 1} числа`; break;
   }
+  return base + (r.paused ? " · пауза" : "") + (r.until != null ? " · до " + new Date(r.until).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "");
 };
 
 export const uid = (): string =>

@@ -123,21 +123,23 @@ async function main() {
   const drawerTitle = () => (doc.querySelector('aside textarea[placeholder^="Название задачи"]') as HTMLTextAreaElement | null)?.value;
 
   const beforeSnooze = Date.now();
+  const dueBeforeSnooze = milk().due as number;
   await notify("snooze15"); await wait();
   ok(
-    milk().due >= beforeSnooze + 14 * 60_000 && milk().due <= Date.now() + 16 * 60_000 && milk().hasTime === true && milk().reminderMin === 0,
-    "«+15 минут» переносит напоминание на 15 минут",
-    new Date(milk().due).toString()
+    milk().due === dueBeforeSnooze && milk().hasTime === true && milk().reminderMin === null &&
+      milk().reminderAt >= beforeSnooze + 14 * 60_000 && milk().reminderAt <= Date.now() + 16 * 60_000,
+    "«+15 минут» ставит отдельное напоминание через 15 минут, не сдвигая дедлайн",
+    { due: new Date(milk().due).toString(), reminderAt: new Date(milk().reminderAt).toString() }
   );
-  ok(text().includes("Напоминание через 15 минут: Купить молоко"), "тост «+15 минут»");
+  ok(text().includes("Напоминание отложено на 15 мин: Купить молоко"), "тост «+15 минут»");
 
   const dueAfterSnooze = milk().due as number;
   await notify("tomorrow"); await wait();
   const dueTomorrow = milk().due as number;
   ok(
-    dueTomorrow > dueAfterSnooze + 20 * 3_600_000 && new Date(dueTomorrow).getDate() === new Date(Date.now() + 86_400_000).getDate() &&
-      milk().rescheduleCount === 1 && milk().status === "todo",
-    "«На завтра» переносит срок на завтра и считает перенос",
+    dueTomorrow === dueAfterSnooze && new Date(dueTomorrow).getDate() === new Date(Date.now() + 86_400_000).getDate() &&
+      milk().rescheduleCount === 0 && milk().status === "todo",
+    "«На завтра» оставляет срок на завтра (снуз не сдвигал дедлайн)",
     { dueAfterSnooze: new Date(dueAfterSnooze).toString(), dueTomorrow: new Date(dueTomorrow).toString(), rc: milk().rescheduleCount }
   );
   ok(text().includes("Перенесено на завтра"), "тост «На завтра»");
@@ -183,6 +185,8 @@ async function main() {
   ok(text().includes("Приложение Windows") && text().includes("Ctrl + Alt + N"), "карточка приложения");
   await click(doc.querySelector('[role="switch"]'));
   ok(calls.some((c) => c.cmd === "set_autostart" && c.args.enabled === true), "автозапуск включается");
+  await click(byText("Данные"));
+  await wait(50);
   await click(byText("JSON"));
   ok(calls.some((c) => c.cmd === "save_export"), "экспорт идёт в Загрузки");
 

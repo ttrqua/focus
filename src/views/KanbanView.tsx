@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 import { Plus, CalendarClock, Repeat, Timer } from "lucide-react";
 import type { Status, Task } from "../types";
 import { STATUS_META, STATUS_ORDER, PRIORITY_META } from "../types";
@@ -36,7 +37,7 @@ function KCard({ task, index }: { task: Task; index: number }) {
           </span>
         )}
         {task.recurrence && <Repeat size={10} style={{ color: "var(--accent-text)" }} />}
-        {project && <span className="chip" style={{ background: `color-mix(in srgb, ${project.color} 13%, transparent)`, color: project.color }}>{project.name}</span>}
+        {project && <span className="chip project-chip" style={{ "--pc": project.color } as CSSProperties}>{project.name}</span>}
         {task.tags.slice(0, 1).map((t) => <span key={t} className="font-mono text-[12px]" style={{ color: "var(--faint)" }}>#{t}</span>)}
       </div>
       {prog.total > 0 && (

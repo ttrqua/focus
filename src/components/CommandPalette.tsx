@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, CalendarCheck, Layers, CalendarDays, BarChart3, Settings, Code2, Plus, Flame, Play, Pause, Trash2, Download, Moon, Sun, DatabaseBackup, Mic, ArrowRight, Flag } from "lucide-react";
+import { Search, CalendarCheck, Layers, CalendarDays, BarChart3, Settings, Code2, Plus, Flame, Play, Pause, Trash2, Download, Moon, Sun, DatabaseBackup, Mic, ArrowRight, Flag, LayoutDashboard, Inbox, FileText } from "lucide-react";
 import { useStore } from "../store";
 import { fuzzyScore } from "../parser";
 import { Modal, Kbd, PriorityFlag } from "./ui";
@@ -21,9 +21,12 @@ export default function CommandPalette() {
 
   const cmds = useMemo<Cmd[]>(() => {
     const c: Cmd[] = [
+      { id: "overview", label: "Открыть обзор: план, разбор и загрузка дня", hint: "перейти", icon: <LayoutDashboard size={14} />, run: () => api.navigate({ kind: "overview" }) },
       { id: "today", label: "Показать на сегодня", hint: "перейти", icon: <CalendarCheck size={14} />, run: () => api.navigate({ kind: "today" }) },
       { id: "all", label: "Показать все задачи", hint: "перейти", icon: <Layers size={14} />, run: () => api.navigate({ kind: "all" }) },
       { id: "upcoming", label: "Показать план", hint: "перейти", icon: <CalendarDays size={14} />, run: () => api.navigate({ kind: "upcoming" }) },
+      { id: "someday", label: "Показать «Когда-нибудь» (бэклог)", hint: "перейти", icon: <Inbox size={14} />, run: () => api.navigate({ kind: "someday" }) },
+      { id: "notes", label: "Открыть заметки", hint: "перейти", icon: <FileText size={14} />, run: () => api.navigate({ kind: "notes" }) },
       { id: "analytics", label: "Открыть аналитику", hint: "перейти", icon: <BarChart3 size={14} />, run: () => api.navigate({ kind: "analytics" }) },
       { id: "settings", label: "Открыть настройки", hint: "перейти", icon: <Settings size={14} />, run: () => api.navigate({ kind: "settings" }) },
       { id: "arch", label: "Архитектура версии на Rust", hint: "документация", icon: <Code2 size={14} />, run: () => api.navigate({ kind: "architecture" }) },
@@ -58,25 +61,46 @@ export default function CommandPalette() {
       .map((x) => x.t);
   }, [q, state.tasks, state.paletteMode]);
 
-  const total = cmdResults.length + taskResults.length;
+  const noteResults = useMemo(() => {
+    if (state.paletteMode === "commands" || !q.trim()) return [];
+    return state.notes
+      .filter((n) => !n.deletedAt)
+      .map((n) => ({
+        n,
+        score: fuzzyScore(q, [n.title, n.context ?? "", ...(n.tags ?? []), n.content].join(" ")),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4)
+      .map((x) => x.n);
+  }, [q, state.notes, state.paletteMode]);
+
+  const total = cmdResults.length + taskResults.length + noteResults.length;
 
   const runIdx = (i: number) => {
     if (i < cmdResults.length) { cmdResults[i].run(); }
-    else {
+    else if (i < cmdResults.length + taskResults.length) {
       const t = taskResults[i - cmdResults.length];
       if (t) dispatch({ type: "ui", patch: { selectedTaskId: t.id } });
+    } else {
+      const n = noteResults[i - cmdResults.length - taskResults.length];
+      if (n) {
+        api.navigate({ kind: "notes" });
+        dispatch({ type: "ui", patch: { selectedNoteId: n.id } });
+      }
     }
     close();
   };
 
   return (
-    <Modal open={open} onClose={close} width={600} top>
+    <Modal open={open} onClose={close} width={600} top label="Палитра команд">
       <div className="flex items-center gap-3 border-b px-4 py-3" style={{ borderColor: "var(--line)" }}>
         <Search size={16} style={{ color: "var(--accent-text)" }} />
         <input
           autoFocus
           className="flex-1 bg-transparent text-[14px] outline-none"
-          placeholder={state.paletteMode === "commands" ? "Команда…" : "Команда или задача…"}
+          placeholder={state.paletteMode === "commands" ? "Команда…" : "Команда, задача или заметка…"}
+          aria-label="Поиск команд, задач и заметок"
           value={q}
           onChange={(e) => { setQ(e.target.value); setSel(0); }}
           onKeyDown={(e) => {
@@ -114,6 +138,22 @@ export default function CommandPalette() {
               <PriorityFlag p={t.priority} />
               <span className="flex-1 truncate" style={{ textDecoration: t.status === "done" ? "line-through" : "none", color: t.status === "done" ? "var(--faint)" : "var(--text)" }}>{t.title}</span>
               <span className="font-mono text-[12px]" style={{ color: PRIORITY_META[t.priority].color }}>P{t.priority}</span>
+            </button>
+          );
+        })}
+        {noteResults.length > 0 && <div className="px-2 pb-1 pt-2 label">Заметки</div>}
+        {noteResults.map((n, i) => {
+          const idx = cmdResults.length + taskResults.length + i;
+          return (
+            <button key={n.id}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[14.5px]"
+              style={sel === idx ? { background: "color-mix(in srgb, var(--accent) 12%, transparent)" } : undefined}
+              onMouseEnter={() => setSel(idx)}
+              onClick={() => runIdx(idx)}
+            >
+              <FileText size={14} style={{ color: "var(--accent-text)" }} />
+              <span className="flex-1 truncate">{n.title || "Без названия"}</span>
+              {n.context && <span className="font-mono text-[12px]" style={{ color: "var(--faint)" }}>@{n.context}</span>}
             </button>
           );
         })}

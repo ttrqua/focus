@@ -71,7 +71,7 @@ async function main() {
   ok(text().includes("ФОКУС"), "логотип");
   ok(text().includes("Подготовить релиз v0.9.2"), "сид-задача видна");
   ok(text().includes("Сегодня"), "раздел Сегодня");
-  ok(!text().includes("подряд") && !byText("button", "Доска"), "достижения и доска скрыты по умолчанию");
+  ok(!text().includes("подряд") && !!byText("button", "Доска") && !!byText("button", "Таймлайн"), "доска и таймлайн видны по умолчанию, достижения скрыты");
 
   console.log("Быстрое добавление + парсер:");
   const qa = doc.querySelector('input[placeholder*="Что нужно сделать"]')!;
@@ -100,13 +100,21 @@ async function main() {
 
   console.log("Виды:");
   await click(byText("button", "Настройки"), "настройки");
-  await click(doc.querySelectorAll('[role="switch"]')[0], "доска и таймлайн");
-  await click(doc.querySelectorAll('[role="switch"]')[1], "достижения");
+  {
+    const sw = doc.querySelectorAll('[role="switch"]');
+    ok(sw.length >= 4 && sw[1].getAttribute("aria-checked") === "true", "доска и таймлайн включены по умолчанию");
+    await click(sw[2], "достижения");
+  }
   await click(byText("button", "Все задачи"), "все задачи");
   await click(byText("button", "Доска"), "доска");
   ok(doc.querySelectorAll(".kanban-col").length === 6 && ["К работе", "В работе", "Ревью", "Ждёт", "Заблокировано", "Готово"].every((l) => text().includes(l)), "канбан: 6 колонок, включая Ждёт и Заблокировано");
   await click(byText("button", "Календарь"), "календарь");
   ok(doc.querySelectorAll(".cal-day").length === 42, "42 ячейки календаря");
+  await click(byText("button", "Неделя"), "неделя календаря");
+  ok(text().includes("пн") && text().includes("вс") && [...doc.querySelectorAll('[aria-label^="Открыть "]')].filter((b) => /^Открыть \d/.test(b.getAttribute("aria-label") ?? "")).length === 7, "календарь: недельный вид");
+  await click(byText("button", "День"), "день календаря");
+  ok(text().includes("Весь день") && text().includes("08:00") && text().includes("21:00"), "календарь: дневной вид с сеткой часов");
+  await click(byText("button", "Месяц"), "месяц календаря");
   await click(byText("button", "Таймлайн"), "таймлайн");
   ok(text().includes("ближайшие 14 дней"), "таймлайн");
   await click(byText("button", "Список"), "список");
@@ -129,7 +137,7 @@ async function main() {
   console.log("Палитра команд:");
   await key("k", { code: "KeyK", ctrlKey: true });
   ok(text().includes("Команды") && text().includes("Старт помодоро"), "палитра открыта");
-  const palInput = doc.querySelector('input[placeholder*="Команда или задача"]')!;
+  const palInput = doc.querySelector('input[placeholder*="Команда, задача или заметка"]')!;
   await setInput(palInput, "аналит");
   await act(async () => { palInput.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   ok(text().includes("Тепловая карта активности"), "переход в аналитику через палитру");
@@ -141,7 +149,10 @@ async function main() {
 
   console.log("Настройки и архитектура:");
   await click(byText("button", "Настройки"), "настройки");
+  ok(text().includes("Liquid Glass") && text().includes("Внешний вид"), "настройки: вкладка внешнего вида");
+  await click(byText('[role="tab"]', "Голос"), "вкладка Голос");
   ok(text().includes("Язык распознавания"), "настройки голоса");
+  await click(byText('[role="tab"]', "Данные"), "вкладка Данные");
   ok(text().includes("Опасная зона"), "danger zone");
   await click(byText("button", "Для разработчика"), "архитектура");
   ok(text().includes("Дерево проекта") && text().includes("crates/"), "workspace-таб");
@@ -210,9 +221,15 @@ async function main() {
 
   console.log("Проекты и теги:");
   await click(doc.querySelector('button[aria-label="Изменить проект Работа"]'), "редактор проекта");
+  ok(
+    !!doc.querySelector("#ed-goal") && !!doc.querySelector("#ed-desc") && !!doc.querySelector("#ed-deadline") &&
+      !!doc.querySelector('button[aria-label="Ниже в списке"]') && !!doc.querySelector('[role="switch"][aria-label="В архиве"]'),
+    "редактор проекта: цель, описание, срок, архив и сортировка"
+  );
   await setInput(doc.querySelector('input[aria-label="Название"]')!, "Офис");
   await click(byText("button", "Сохранить"), "сохранить"); await wait();
   ok(stored().projects.some((p: { name: string }) => p.name === "Офис"), "проект переименован");
+  await click(byText("button", "Все теги"), "все теги в сайдбаре");
   await click(byText("button", "#метка"), "тег");
   await click(byText("button", "Переименовать тег"), "редактор тега");
   await setInput(doc.querySelector('input[aria-label="Название"]')!, "ярлык");
@@ -230,6 +247,7 @@ async function main() {
 
   console.log("Копия и восстановление:");
   await click(byText("button", "Настройки"), "настройки");
+  await click(byText('[role="tab"]', "Напоминания"), "вкладка Напоминания");
   await click(byText("button", "Создать бэкап сейчас"), "копия"); await wait();
   const count = stored().tasks.length;
   const repeats = stored().tasks.filter((t: { recurrence: unknown }) => t.recurrence).length;
@@ -246,7 +264,7 @@ async function main() {
   ok(JSON.parse(dom.window.localStorage.getItem("fokus-pomo") ?? "{}").running === true, "таймер записан");
 
   console.log("Убрать примеры:");
-  await click(byText("button", "Настройки"), "настройки"); await click([...doc.querySelectorAll("button")].find((b) => b.textContent === "Убрать"), "убрать"); await wait();
+  await click(byText("button", "Настройки"), "настройки"); await click(byText('[role="tab"]', "Данные"), "данные"); await click([...doc.querySelectorAll("button")].find((b) => b.textContent === "Убрать"), "убрать"); await wait();
   ok(!!find("Альфа") && !find("Подготовить релиз"), "свои задачи остались");
 
   console.log("Новые статусы и фильтр:");
@@ -280,7 +298,7 @@ async function main() {
 
     await add("Отчёт просрочено"); await wait();
     await click(byText(".card", "Отчёт просрочено"), "открыть просроченную"); await wait();
-    const dateInput = doc.querySelector('aside input[type="date"]') as HTMLInputElement;
+    const dateInput = doc.querySelector('aside input[type="date"][aria-label="Дедлайн"]') as HTMLInputElement;
     const yesterday = new Date();
     yesterday.setDate(yesterday.getDate() - 1);
     const ymd = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
@@ -344,6 +362,7 @@ async function main() {
 
   console.log("Импорт CSV и Things:");
   await click(byText("button", "Настройки"), "настройки"); await wait();
+  await click(byText('[role="tab"]', "Данные"), "данные"); await wait();
   {
     const importFile = async (buttonName: string, name: string, content: string, type: string) => {
       await click(byText("button", buttonName), buttonName);
@@ -382,6 +401,7 @@ async function main() {
   }
 
   console.log("Лимит копий и реальное восстановление:");
+  await click(byText('[role="tab"]', "Напоминания"), "вкладка Напоминания");
   {
     const keepSel = [...doc.querySelectorAll("select")].find((s) => [...(s as HTMLSelectElement).options].some((o) => o.textContent === "200 шт.")) as HTMLSelectElement | undefined;
     ok(!!keepSel, "настройка «Хранить копий» найдена");
@@ -399,6 +419,7 @@ async function main() {
     await add("После копии"); await wait();
     ok(!!find("После копии"), "задача после снимка добавлена");
     await click(byText("button", "Настройки"), "настройки"); await wait();
+    await click(byText('[role="tab"]', "Напоминания"), "вкладка Напоминания"); await wait();
 
     const confirmBefore = dom.window.confirm;
     let asks = 0;
@@ -416,12 +437,96 @@ async function main() {
   console.log("Подсказка о числе задач на сегодня:");
   await click(byText("button", "Сегодня"), "сегодня"); await wait();
   {
+    await click(byText(".card", "Отчёт просрочено")?.querySelector(".task-check"), "закрыть задачу с планом на сегодня перед подсчётом");
+    await wait();
     for (let i = 1; i <= 4; i++) { await add(`Дневное дело ${i}`); await wait(); }
     ok(!text().includes("задача на сегодня"), "на 4 задачах подсказки нет");
     await add("Дневное дело 5"); await wait();
     ok(text().includes("Это уже 5-я задача на сегодня"), "на 5-й задаче — ненавязчивая подсказка");
     await add("Дневное дело 6"); await wait();
     ok(text().includes("Это уже 6-я задача на сегодня"), "на 6-й задаче счётчик равен 6");
+  }
+
+  console.log("Новые возможности (обзор, план, фильтры, заметки):");
+  {
+    await click(byText("button", "Обзор"), "обзор"); await wait();
+    ok(
+      text().includes("Утренний план") && text().includes("Загрузка дня") && text().includes("Вечерний разбор") && text().includes("Недельное ревью"),
+      "обзор: утренний план, загрузка дня, вечерний разбор и недельное ревью"
+    );
+    ok(text().includes("доступного времени") && /\d+%/.test(text()), "обзор: загрузка дня по оценкам против доступного времени");
+
+    await click(byText("button", "Когда-нибудь"), "когда-нибудь"); await wait();
+    ok(text().includes("Когда-нибудь") && text().includes("Бэклог"), "раздел «Когда-нибудь» открывается");
+
+    await click(byText("button", "Сегодня"), "сегодня"); await wait();
+    await add("План без срока"); await wait();
+    const planned = find("План без срока");
+    ok(
+      planned?.due === null && planned?.planDate != null && new Date(planned.planDate).getDate() === new Date().getDate(),
+      "«Сегодня» ставит задачу в план на сегодня без дедлайна",
+      planned
+    );
+    await click(byText(".card", "План без срока")?.querySelector('button[title="Напомнить через 15 минут"]'), "снуз из карточки"); await wait();
+    const snoozed = find("План без срока");
+    const remAt = snoozed?.reminderAt as number | null;
+    ok(
+      remAt != null && remAt >= Date.now() + 14 * 60_000 && remAt <= Date.now() + 16 * 60_000 && snoozed.due === null,
+      "снуз из карточки ставит напоминание через 15 минут и не двигает срок",
+      snoozed
+    );
+
+    await click(byText("button", "Все задачи"), "все задачи"); await wait();
+    await click(byText("button", "Фильтры"), "панель фильтров"); await wait();
+    await setSelect(doc.querySelector('select[aria-label="Фильтр по приоритету"]')!, "1"); await wait();
+    ok(text().includes("Приоритет: P1 · Критичный"), "фильтр по приоритету");
+    await click(byText("button", "Сохранить как список"), "сохранить как список");
+    await setInput(doc.querySelector('input[aria-label="Название умного списка"]')!, "Срочное");
+    await click(byText("button", "Сохранить"), "сохранить умный список"); await wait();
+    ok((stored().savedFilters ?? []).some((f: { name: string }) => f.name === "Срочное"), "сохранённый умный список в состоянии");
+    await click(doc.querySelector('button[title="Сбросить фильтр приоритета"]'), "сбросить приоритет"); await wait();
+    await click(byText("button", "Срочное"), "открыть умный список"); await wait();
+    ok(text().includes("Приоритет: P1 · Критичный"), "умный список применяет сохранённый фильтр");
+    await click(doc.querySelector('button[title="Сбросить фильтр приоритета"]'), "сбросить приоритет снова"); await wait();
+
+    const ctrlClick = async (el: Element | null | undefined) => {
+      if (!el) { ok(false, "элемент для выбора не найден"); return; }
+      await act(async () => { el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+    };
+    await ctrlClick(byText(".card", "Дневное дело 2"));
+    await ctrlClick(byText(".card", "Дневное дело 3"));
+    ok(text().includes("Выбрано: 2"), "выбор двух задач для массовых действий");
+    await setSelect(doc.querySelector('select[aria-label="Массово сменить приоритет"]')!, "1"); await wait();
+    await setSelect(doc.querySelector('select[aria-label="Массово сменить статус"]')!, "waiting"); await wait();
+    const bulkTag = doc.querySelector('input[aria-label="Добавить тег выбранным"]')!;
+    await setInput(bulkTag, "масс");
+    await act(async () => { bulkTag.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await wait();
+    const b2 = find("Дневное дело 2");
+    const b3 = find("Дневное дело 3");
+    ok(
+      b2?.priority === 1 && b3?.priority === 1 && b2?.status === "waiting" && b3?.status === "waiting" && b2?.tags.includes("масс"),
+      "массовые действия: приоритет, статус и тег",
+      { b2, b3 }
+    );
+    await click(doc.querySelector('button[aria-label="Снять выделение"]'), "снять выделение"); await wait();
+    ok(!text().includes("Выбрано: 2"), "выделение снято после массовых действий");
+
+    await click(byText("button", "Заметки"), "заметки"); await wait();
+    await click(byText("button", "Новая заметка"), "новая заметка"); await wait();
+    const noteProj = stored().projects[0]?.id as string;
+    await setSelect(doc.querySelector('select[aria-label="Проект заметки"]')!, noteProj); await wait();
+    await setInput(doc.querySelector('input[aria-label="Контекст заметки"]')!, "работа"); await wait();
+    const noteTag = doc.querySelector('input[aria-label="Добавить тег к заметке"]')!;
+    await setInput(noteTag, "идея");
+    await act(async () => { noteTag.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await wait();
+    const note = (stored().notes ?? [])[0];
+    ok(
+      note?.projectId === noteProj && note?.context === "работа" && note?.tags?.includes("идея"),
+      "заметка привязана к проекту, контексту и тегу",
+      note
+    );
   }
 
   console.log("Переполнение хранилища:");

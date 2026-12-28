@@ -36,21 +36,65 @@ function emitUpdate(p: UpdateProgress) {
   updateCbs.forEach((cb) => cb(p));
 }
 
-export function syncReminders(state: AppState) {
-  const items: { id: string; at: number; title: string; body: string; taskId?: string }[] = [];
-  if (state.settings.notifications) {
-    const oldest = Date.now() - 12 * 3_600_000; // пропущенные за ночь тоже покажем
-    for (const t of state.tasks) {
-      if (!t.due || t.reminderMin == null || t.status === "done" || t.deletedAt || t.archived) continue;
+export interface ScheduledReminder {
+  id: string;
+  at: number;
+  title: string;
+  body: string;
+  taskId?: string;
+  /** Для повторяющихся напоминаний о просрочке: интервал повтора, мс. */
+  repeatMs?: number;
+}
+
+/**
+ * Собирает список напоминаний для системного планировщика Rust:
+ * напоминания до дедлайна, абсолютные (снуз / «напомнить в 15:00»),
+ * повторные о просрочке и завершение помодоро.
+ */
+export function buildReminders(state: AppState, now = Date.now()): ScheduledReminder[] {
+  const items: ScheduledReminder[] = [];
+  const oldest = now - 12 * 3_600_000; // пропущенные за ночь тоже покажем
+  for (const t of state.tasks) {
+    if (t.status === "done" || t.deletedAt || t.archived) continue;
+    if (t.reminderAt != null && t.reminderAt > oldest) {
+      items.push({
+        id: `abs@${t.id}@${Math.round(t.reminderAt)}`, at: t.reminderAt,
+        title: t.title, body: `Напоминание на ${fmtTime(t.reminderAt)}`, taskId: t.id,
+      });
+    }
+    if (t.due != null && t.reminderMin != null) {
       const at = t.due - t.reminderMin * 60_000;
       // В ключе — время срабатывания: перенос срока той же задачи даст новое напоминание.
-      if (at > oldest) items.push({ id: `${t.id}@${Math.round(at)}`, at, title: t.title, body: `Срок: ${fmtTime(t.due)}`, taskId: t.id });
+      if (at > oldest) {
+        items.push({
+          id: `due@${t.id}@${Math.round(at)}`, at,
+          title: t.title, body: `Срок: ${fmtTime(t.due)}`, taskId: t.id,
+        });
+      }
     }
-    const p = state.pomo;
-    if (p.running && p.endsAt) {
-      items.push({ id: `pomo@${Math.round(p.endsAt)}`, at: p.endsAt, title: p.phase === "focus" ? "Фокус завершён" : "Перерыв окончен", body: p.phase === "focus" ? "Пора отдохнуть" : "Можно продолжать" });
+    if (t.due != null && t.reminderRepeatMin != null && t.reminderRepeatMin > 0 && t.due > now - 7 * 86_400_000) {
+      items.push({
+        id: `rep@${t.id}`, at: t.due,
+        title: `Просрочено: ${t.title}`,
+        body: t.hasTime ? `Срок был в ${fmtTime(t.due)}` : "Срок прошёл",
+        taskId: t.id,
+        repeatMs: Math.max(1, t.reminderRepeatMin) * 60_000,
+      });
     }
   }
+  const p = state.pomo;
+  if (state.settings.notifications && p.running && p.endsAt) {
+    items.push({
+      id: `pomo@${Math.round(p.endsAt)}`, at: p.endsAt,
+      title: p.phase === "focus" ? "Фокус завершён" : "Перерыв окончен",
+      body: p.phase === "focus" ? "Пора отдохнуть" : "Можно продолжать",
+    });
+  }
+  return items;
+}
+
+export function syncReminders(state: AppState) {
+  const items = state.settings.notifications ? buildReminders(state) : [];
   void invoke("set_reminders", { items }).catch(() => {});
 }
 

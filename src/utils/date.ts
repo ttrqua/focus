@@ -18,6 +18,11 @@ export const atTime = (t: number, h: number, m: number): number => {
   d.setHours(h, m, 0, 0);
   return d.getTime();
 };
+export const endOfDay = (t: number): number => {
+  const d = new Date(t);
+  d.setHours(23, 59, 59, 999);
+  return d.getTime();
+};
 
 const MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const MONTHS_FULL = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -82,10 +87,26 @@ export const relTime = (t: number): string => {
 };
 
 /** Следующее вхождение повторения после базовой даты (зеркало core::Recurrence::next_after). */
-export const nextOccurrence = (base: number, r: { kind: string; interval?: number; weekdays?: number[] }): number => {
+export const nextOccurrence = (base: number, r: { kind: string; interval?: number; weekdays?: number[]; monthDay?: number }): number => {
   const from = Math.max(base, Date.now());
   if (r.kind === "daily") return addDays(from, 1);
   if (r.kind === "custom") return addDays(from, r.interval ?? 2);
+  if (r.kind === "monthly") {
+    const src = new Date(base);
+    const wantDay = Math.min(31, Math.max(1, Math.floor(r.monthDay ?? src.getDate())));
+    const h = src.getHours(), m = src.getMinutes();
+    const build = (monthOffset: number): number => {
+      const y = src.getFullYear(), mo = src.getMonth() + monthOffset;
+      const last = new Date(y, mo + 1, 0).getDate();
+      const d = new Date(y, mo, Math.min(wantDay, last), h, m, 0, 0);
+      return d.getTime();
+    };
+    // Кандидат в текущем месяце (относительно base), если он ещё впереди — берём его.
+    let i = 0;
+    let cand = build(0);
+    while (cand <= from && i < 48) { i++; cand = build(i); }
+    return cand;
+  }
   if (r.kind === "weekdays") {
     let t = addDays(from, 1);
     while ([0, 6].includes(new Date(t).getDay())) t = addDays(t, 1);
@@ -99,4 +120,18 @@ export const nextOccurrence = (base: number, r: { kind: string; interval?: numbe
     t = addDays(t, 1);
   }
   return addDays(from, 7);
+};
+
+/**
+ * Следующее вхождение серии с учётом паузы и даты окончания.
+ * null — серия на паузе или закончилась.
+ */
+export const nextRecurrence = (
+  base: number,
+  r: { kind: string; interval?: number; weekdays?: number[]; monthDay?: number; until?: number | null; paused?: boolean }
+): number | null => {
+  if (r.paused) return null;
+  const next = nextOccurrence(base, r);
+  if (r.until != null && next > r.until) return null;
+  return next;
 };
