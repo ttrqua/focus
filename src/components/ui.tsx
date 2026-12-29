@@ -130,15 +130,22 @@ export function Toggle({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="relative h-[24px] w-[42px] flex-none cursor-pointer rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50"
-      style={{ background: checked ? "var(--accent)" : "color-mix(in srgb, var(--text) 18%, transparent)" }}
+      className="relative h-[26px] w-[44px] flex-none cursor-pointer rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-50"
+      style={{
+        background: checked
+          ? "linear-gradient(180deg, color-mix(in srgb, var(--accent) 84%, #ffffff), var(--accent))"
+          : "color-mix(in srgb, var(--text) 16%, transparent)",
+        boxShadow: checked
+          ? "inset 0 1px 2px rgba(0,0,0,.12), inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, #000), 0 6px 14px -8px color-mix(in srgb, var(--accent) 70%, transparent)"
+          : "inset 0 1px 2px rgba(0,0,0,.18), inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent)",
+      }}
     >
       <span
-        className="absolute top-[3px] h-[18px] w-[18px] rounded-full transition-all"
+        className="absolute top-[3px] h-[20px] w-[20px] rounded-full transition-all"
         style={{
           left: checked ? 21 : 3,
-          background: checked ? "var(--accent-ink)" : "var(--bg-2)",
-          boxShadow: "0 1px 3px rgba(0,0,0,.35)",
+          background: "linear-gradient(180deg, #ffffff, #f1f0ec)",
+          boxShadow: "0 2px 5px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.95), inset 0 -1px 1px rgba(0,0,0,.06)",
         }}
       />
     </button>
