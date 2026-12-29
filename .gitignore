@@ -10,3 +10,4 @@ src-tauri/gen/
 *.sig
 *.msi
 *.nsis.zip
+.tmp-*
