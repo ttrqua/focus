@@ -131,28 +131,8 @@
   backdrop-filter: none !important;
 }
 
-/* Пользователям, которым мешают прозрачность и размытие, отдаём плотный вариант. */
-@media (prefers-reduced-transparency: reduce) {
-  :root,
-  [data-theme="light"],
-  [data-glass="on"] {
-    --glass-bg: var(--bg-2);
-    --glass-bg-strong: var(--bg-2);
-    --glass-bg-soft: var(--bg-3);
-    --glass-border: var(--line);
-    --glass-border-strong: var(--line-2);
-    --glass-outline: transparent;
-    --glass-highlight: none;
-    --glass-sheen: linear-gradient(transparent, transparent);
-    --bg-3: var(--bg-3-solid);
-  }
-  *,
-  *::before,
-  *::after {
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-  }
-}
+/* Стекло включает сам пользователь тумблером «Liquid Glass»:
+   системная настройка «уменьшить прозрачность» его не перебивает. */
 
 * {
   scrollbar-width: thin;
