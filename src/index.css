@@ -471,7 +471,9 @@ aside.glass-drawer.anim-drawer {
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes popIn { 0% { opacity: 0; transform: scale(0.94) translateY(8px); } 100% { opacity: 1; transform: none; } }
 @keyframes drawerIn { from { transform: translateX(32px); opacity: 0; } to { transform: none; opacity: 1; } }
-@keyframes toastIn { from { transform: translateY(12px) scale(0.97); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-12px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes toastProgress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes wakeHudIn { from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 @keyframes checkDraw { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
 @keyframes confetti {
   0% { transform: translate(0, 0) rotate(0deg) scale(1); opacity: 1; }
@@ -488,7 +490,237 @@ aside.glass-drawer.anim-drawer {
 .anim-pop { animation: popIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both; }
 .anim-fade { animation: fadeIn 0.2s ease both; }
 .anim-drawer { animation: drawerIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both; }
-.anim-toast { animation: toastIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) both; }
+/* ============================================================
+   Уведомления: один заметный баннер сверху по центру.
+   Плотное тонированное стекло, блик, цветной акцент тона,
+   прогресс-полоса с паузой при наведении/фокусе.
+   ============================================================ */
+.toast-layer {
+  position: fixed;
+  top: 112px;
+  left: 50%;
+  z-index: 200;
+  display: flex;
+  width: min(calc(100vw - 28px), 520px);
+  transform: translateX(-50%);
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .toast-layer { top: 96px; }
+}
+.toast-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow: hidden;
+  padding: 13px 14px 16px 19px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--tone) 42%, var(--glass-border-strong));
+  color: var(--text);
+  background:
+    radial-gradient(120% 170% at 10% -35%, color-mix(in srgb, var(--tone) 34%, transparent), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 46%),
+    color-mix(in srgb, var(--tone) 11%, rgba(18, 21, 28, 0.84));
+  -webkit-backdrop-filter: blur(36px) saturate(210%) brightness(1.06);
+  backdrop-filter: blur(36px) saturate(210%) brightness(1.06);
+  box-shadow:
+    var(--glass-highlight),
+    0 0 0 1px var(--glass-outline),
+    0 22px 54px -26px color-mix(in srgb, var(--tone) 62%, transparent),
+    var(--glass-shadow);
+  pointer-events: auto;
+  animation: toastIn 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-theme="light"] .toast-banner {
+  background:
+    radial-gradient(120% 170% at 10% -35%, color-mix(in srgb, var(--tone) 22%, transparent), transparent 58%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 48%),
+    color-mix(in srgb, var(--tone) 7%, rgba(255, 255, 255, 0.88));
+}
+[data-glass="off"] .toast-banner {
+  background:
+    radial-gradient(120% 170% at 10% -35%, color-mix(in srgb, var(--tone) 16%, transparent), transparent 58%),
+    color-mix(in srgb, var(--tone) 8%, var(--bg-2));
+  box-shadow: var(--glass-highlight), 0 12px 30px -22px rgba(0, 0, 0, 0.45);
+}
+[data-theme="light"][data-glass="off"] .toast-banner {
+  background:
+    radial-gradient(120% 170% at 10% -35%, color-mix(in srgb, var(--tone) 14%, transparent), transparent 58%),
+    color-mix(in srgb, var(--tone) 6%, var(--bg-2));
+}
+.toast-accent {
+  position: absolute;
+  top: 15px;
+  bottom: 15px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tone) 55%, #ffffff), var(--tone));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--tone) 65%, transparent);
+}
+.toast-icon {
+  display: grid;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 14px;
+  color: var(--tone);
+  border: 1px solid color-mix(in srgb, var(--tone) 38%, transparent);
+  background:
+    radial-gradient(120% 120% at 30% 0%, rgba(255, 255, 255, 0.32), transparent 62%),
+    color-mix(in srgb, var(--tone) 20%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -6px 12px -8px color-mix(in srgb, var(--tone) 55%, transparent),
+    0 8px 18px -12px color-mix(in srgb, var(--tone) 70%, transparent);
+}
+.toast-body {
+  min-width: 0;
+  flex: 1;
+}
+.toast-title {
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--tone) 72%, var(--text));
+}
+.toast-text {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.toast-undo {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tone) 46%, transparent);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 60%),
+    color-mix(in srgb, var(--tone) 18%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 8px 18px -12px color-mix(in srgb, var(--tone) 70%, transparent);
+  transition: filter 0.16s ease, transform 0.16s ease, border-color 0.16s ease;
+}
+.toast-undo:hover { filter: brightness(1.1); border-color: color-mix(in srgb, var(--tone) 68%, transparent); transform: translateY(-1px); }
+.toast-undo:active { transform: scale(0.96); }
+.toast-close {
+  display: grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.toast-close:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-color: var(--glass-border);
+}
+.toast-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 55%, #ffffff), var(--tone));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--tone) 70%, transparent);
+  animation-name: toastProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+.toast-banner:hover .toast-progress,
+.toast-banner:focus-within .toast-progress { animation-play-state: paused; }
+
+/* Единый HUD wake word: фазы и результат в одной плавающей капсуле. */
+.wake-hud {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(540px, calc(100vw - 28px));
+  padding: 10px 16px 10px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tone, var(--accent)) 40%, var(--glass-border-strong));
+  color: var(--text);
+  background:
+    radial-gradient(120% 160% at 18% -30%, color-mix(in srgb, var(--tone, var(--accent)) 28%, transparent), transparent 62%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 52%),
+    color-mix(in srgb, var(--tone, var(--accent)) 9%, rgba(18, 21, 28, 0.84));
+  -webkit-backdrop-filter: blur(32px) saturate(205%) brightness(1.05);
+  backdrop-filter: blur(32px) saturate(205%) brightness(1.05);
+  box-shadow:
+    var(--glass-highlight),
+    0 0 0 1px var(--glass-outline),
+    0 18px 44px -24px color-mix(in srgb, var(--tone, var(--accent)) 62%, transparent),
+    var(--glass-shadow);
+  animation: wakeHudIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-theme="light"] .wake-hud {
+  background:
+    radial-gradient(120% 160% at 18% -30%, color-mix(in srgb, var(--tone, var(--accent)) 18%, transparent), transparent 62%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 52%),
+    color-mix(in srgb, var(--tone, var(--accent)) 7%, rgba(255, 255, 255, 0.88));
+}
+[data-glass="off"] .wake-hud {
+  background:
+    radial-gradient(120% 160% at 18% -30%, color-mix(in srgb, var(--tone, var(--accent)) 14%, transparent), transparent 62%),
+    color-mix(in srgb, var(--tone, var(--accent)) 8%, var(--bg-2));
+}
+[data-theme="light"][data-glass="off"] .wake-hud {
+  background:
+    radial-gradient(120% 160% at 18% -30%, color-mix(in srgb, var(--tone, var(--accent)) 12%, transparent), transparent 62%),
+    color-mix(in srgb, var(--tone, var(--accent)) 6%, var(--bg-2));
+}
+.wake-hud-icon {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--tone, var(--accent));
+  background: color-mix(in srgb, var(--tone, var(--accent)) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tone, var(--accent)) 34%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.wake-hud-pulse {
+  position: relative;
+  display: flex;
+  width: 8px;
+  height: 8px;
+}
+.wake-hud-text {
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 
 .task-check { position: relative; }
 .task-check svg path { stroke-dasharray: 24; }

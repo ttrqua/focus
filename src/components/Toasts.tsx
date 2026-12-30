@@ -1,45 +1,99 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { CheckCircle2, Info, AlertTriangle, Trash2, X, Undo2 } from "lucide-react";
 import type { Toast } from "../types";
 import { useStore } from "../store";
 
 const TONE = {
-  ok: { color: "var(--ok)", icon: <CheckCircle2 size={15} /> },
-  info: { color: "var(--info)", icon: <Info size={15} /> },
-  warn: { color: "var(--warn)", icon: <AlertTriangle size={15} /> },
-  danger: { color: "var(--danger)", icon: <Trash2 size={15} /> },
+  ok: { color: "var(--ok)", title: "Готово", Icon: CheckCircle2 },
+  info: { color: "var(--info)", title: "Фокус", Icon: Info },
+  warn: { color: "var(--warn)", title: "Внимание", Icon: AlertTriangle },
+  danger: { color: "var(--danger)", title: "Ошибка", Icon: AlertTriangle },
 };
+
+function durationFor(t: Toast): number {
+  if (t.undo) return 8000;
+  if (t.tone === "warn" || t.tone === "danger") return 7500;
+  return 4000;
+}
 
 function ToastItem({ toast }: { toast: Toast }) {
   const { state, dispatch } = useStore();
-  useEffect(() => {
-    const h = setTimeout(() => dispatch({ type: "toast/dismiss", id: toast.id }), toast.undo ? 6500 : 4200);
-    return () => clearTimeout(h);
-  }, [toast.id, toast.undo, dispatch]);
+  const duration = durationFor(toast);
+  const [paused, setPaused] = useState(false);
+  const remaining = useRef(duration);
+  const startedAt = useRef(0);
 
-  const tone = TONE[toast.tone];
+  useEffect(() => {
+    if (paused) return;
+    startedAt.current = Date.now();
+    const h = window.setTimeout(() => {
+      dispatch({ type: "toast/dismiss", id: toast.id });
+    }, remaining.current);
+    return () => {
+      window.clearTimeout(h);
+      remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt.current));
+    };
+  }, [paused, toast.id, dispatch]);
+
+  const meta = TONE[toast.tone];
+  const isDelete = toast.tone === "danger" && !!toast.undo;
+  const Icon = isDelete ? Trash2 : meta.Icon;
+  const title = isDelete ? "Удалено" : meta.title;
+  const taskIds = toast.undoTaskIds ?? (toast.undo && !toast.undoNoteId ? state.lastDeleted : []);
+  const canUndo = !!toast.undo && (taskIds.length > 0 || !!toast.undoNoteId);
+
+  const dismiss = () => dispatch({ type: "toast/dismiss", id: toast.id });
+  const undo = () => {
+    if (toast.undoNoteId) dispatch({ type: "note/restore", id: toast.undoNoteId });
+    else if (taskIds.length) dispatch({ type: "task/restore", ids: taskIds });
+    dismiss();
+  };
+
   return (
-    <div className="anim-toast card pointer-events-auto flex items-center gap-2.5 py-2.5 pl-3.5 pr-2" style={{ borderColor: `color-mix(in srgb, ${tone.color} 28%, var(--glass-border))` }}>
-      <span style={{ color: tone.color }}>{tone.icon}</span>
-      <span className="max-w-[300px] text-[14px] font-medium leading-snug">{toast.text}</span>
-      {toast.undo && state.lastDeleted.length > 0 && (
-        <button
-          className="btn btn-outline !h-7 !px-2.5 !text-[12.5px]"
-          onClick={() => { dispatch({ type: "task/restore", ids: state.lastDeleted }); dispatch({ type: "toast/dismiss", id: toast.id }); }}
-        >
-          <Undo2 size={11} />Вернуть
+    <div
+      className="toast-banner"
+      role={toast.tone === "danger" || toast.tone === "warn" ? "alert" : "status"}
+      aria-atomic="true"
+      style={{ "--tone": meta.color, "--toast-duration": `${duration}ms` } as CSSProperties}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPaused(false);
+      }}
+    >
+      <span className="toast-accent" aria-hidden="true" />
+      <span className="toast-icon" aria-hidden="true"><Icon size={19} strokeWidth={2.2} /></span>
+      <div className="toast-body">
+        <div className="toast-title">{title}</div>
+        <div className="toast-text">{toast.text}</div>
+      </div>
+      {canUndo && (
+        <button type="button" className="toast-undo" onClick={undo}>
+          <Undo2 size={13} />Вернуть
         </button>
       )}
-      <button className="icon-btn !h-6 !w-6" onClick={() => dispatch({ type: "toast/dismiss", id: toast.id })}><X size={11} /></button>
+      <button type="button" className="toast-close" aria-label="Закрыть уведомление" title="Закрыть" onClick={dismiss}>
+        <X size={14} />
+      </button>
+      <span
+        className="toast-progress"
+        aria-hidden="true"
+        style={{ animationPlayState: paused ? "paused" : "running", animationDuration: `${duration}ms` }}
+      />
     </div>
   );
 }
 
 export default function Toasts() {
   const { state } = useStore();
-  return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-[100] flex flex-col items-end gap-2">
+  if (typeof document === "undefined" || state.toasts.length === 0) return null;
+  return createPortal(
+    <div className="toast-layer">
       {state.toasts.map((t) => <ToastItem key={t.id} toast={t} />)}
-    </div>
+    </div>,
+    document.body
   );
 }

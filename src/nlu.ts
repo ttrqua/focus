@@ -40,6 +40,20 @@ const FAIL_TTL_MS = 20_000;
 
 let cachedModel: { name: string; at: number } | null = null;
 let failedAt = 0;
+let lastStatusLog = "";
+
+function logNluStatus(available: boolean, model: string | null, detail?: string) {
+  const key = `${available ? "on" : "off"}|${model ?? ""}|${detail ?? ""}`;
+  if (key === lastStatusLog) return;
+  lastStatusLog = key;
+  if (available && model) {
+    console.info(`[NLU] работает · модель: ${model}${detail ? ` (${detail})` : ""}`);
+  } else {
+    console.warn(
+      `[NLU] не работает · ${detail ?? "Ollama недоступна"}${model ? ` · модель: ${model}` : ""} — используется резервный парсер`
+    );
+  }
+}
 
 async function listModels(): Promise<string[]> {
   if (isDesktop) {
@@ -53,23 +67,44 @@ async function listModels(): Promise<string[]> {
 }
 
 async function pickModel(): Promise<string | null> {
-  if (cachedModel && Date.now() - cachedModel.at < MODEL_TTL_MS) return cachedModel.name;
+  if (cachedModel && Date.now() - cachedModel.at < MODEL_TTL_MS) {
+    logNluStatus(true, cachedModel.name);
+    return cachedModel.name;
+  }
   if (Date.now() - failedAt < FAIL_TTL_MS) return null;
   try {
     const names = await listModels();
+    if (names.length === 0) {
+      logNluStatus(false, null, "Ollama запущена, но модели не установлены");
+      failedAt = Date.now();
+      cachedModel = null;
+      return null;
+    }
     for (const pref of PREFERRED_MODELS) {
       if (names.includes(pref)) {
         cachedModel = { name: pref, at: Date.now() };
+        logNluStatus(true, pref);
         return pref;
       }
     }
     const other = names.find((n) => /^qwen2\.5/i.test(n)) ?? null;
     if (other) {
       cachedModel = { name: other, at: Date.now() };
+      logNluStatus(true, other, "запасная модель qwen2.5");
       return other;
     }
-  } catch {
+    logNluStatus(
+      false,
+      null,
+      `нужна модель ${PREFERRED_MODELS.join(" или ")}, установлены: ${names.slice(0, 6).join(", ")}`
+    );
+  } catch (e) {
     /* Ollama не запущена или недоступна */
+    logNluStatus(
+      false,
+      null,
+      `Ollama не отвечает на 127.0.0.1:11434${e instanceof Error && e.message ? ` (${e.message})` : ""}`
+    );
   }
   // Недоступность не кэшируем как модель: после запуска Ollama повторим проверку.
   failedAt = Date.now();
@@ -83,8 +118,25 @@ export async function ollamaStatus(): Promise<{ available: boolean; model: strin
   if (model) return { available: true, model };
   try {
     const names = await listModels();
-    return { available: names.length > 0, model: names[0] ?? null };
-  } catch {
+    if (names.length === 0) {
+      logNluStatus(false, null, "Ollama запущена, но модели не установлены");
+      return { available: false, model: null };
+    }
+    const compatible = PREFERRED_MODELS.find((m) => names.includes(m)) ?? names.find((n) => /^qwen2\.5/i.test(n));
+    if (compatible) {
+      cachedModel = { name: compatible, at: Date.now() };
+      failedAt = 0;
+      logNluStatus(true, compatible);
+      return { available: true, model: compatible };
+    }
+    // pickModel уже написал в консоль, какие модели установлены.
+    return { available: false, model: names[0] };
+  } catch (e) {
+    logNluStatus(
+      false,
+      null,
+      `Ollama не отвечает на 127.0.0.1:11434${e instanceof Error && e.message ? ` (${e.message})` : ""}`
+    );
     return { available: false, model: null };
   }
 }
@@ -193,7 +245,11 @@ export async function nlu(text: string, rawCtx: Partial<NluContext> | undefined)
   };
 
   const model = await pickModel();
-  if (!model) return { action: "none" };
+  if (!model) {
+    console.info(`[NLU] запрос «${text}»: модель недоступна → разбираю резервным парсером`);
+    return { action: "none" };
+  }
+  console.info(`[NLU] запрос «${text}» → модель ${model}`);
   const body = {
     model,
     stream: false,
@@ -208,9 +264,20 @@ export async function nlu(text: string, rawCtx: Partial<NluContext> | undefined)
   try {
     const raw = await chat(body);
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.action === "string") return parsed as NluAction;
-  } catch {
+    if (parsed && typeof parsed.action === "string") {
+      console.info(`[NLU] модель ${model} вернула действие: ${parsed.action}`);
+      return parsed as NluAction;
+    }
+    console.warn(`[NLU] модель ${model} вернула JSON без action — перехожу на парсер`);
+  } catch (e) {
     /* модель недоступна или вернула не JSON — вызывающий код перейдёт к регуляркам */
+    console.warn(
+      `[NLU] ошибка запроса к модели ${model} — перехожу на парсер:`,
+      e instanceof Error ? e.message : e
+    );
+    logNluStatus(false, null, `ошибка запроса к модели ${model}`);
+    failedAt = Date.now();
+    cachedModel = null;
   }
   return { action: "none" };
 }

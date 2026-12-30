@@ -207,8 +207,8 @@ type Action =
   | { type: "task/add"; task: Task }
   | { type: "task/update"; id: string; patch: Partial<Task> }
   | { type: "task/toggle"; id: string }
-  | { type: "task/status"; id: string; status: Status }
-  | { type: "task/delete"; ids: string[] }
+  | { type: "task/status"; id: string; status: Status; silent?: boolean }
+  | { type: "task/delete"; ids: string[]; silent?: boolean }
   | { type: "task/restore"; ids: string[] }
   | { type: "task/purge" }
   | { type: "task/archive"; id: string; archived: boolean }
@@ -274,20 +274,23 @@ function recurrenceClone(task: Task, now: number): { clone: Task; nd: number } |
   return { clone, nd };
 }
 
-function completeRecurring(task: Task, next: AppState, now: number): AppState {
+function completeRecurring(task: Task, next: AppState, now: number, silent = false): AppState {
   if (!task.recurrence || !task.due) return next;
   const res = recurrenceClone(task, now);
   if (!res) {
     // Серия закончилась по дате окончания или стоит на паузе — просто завершаем без клона.
-    return task.recurrence.until != null
+    return !silent && task.recurrence.until != null
       ? pushToast(next, "Серия повторений завершена", "info")
       : next;
   }
-  return pushToast(
-    { ...next, tasks: [res.clone, ...next.tasks] },
-    `Повтор создан → ${fmtDate(res.nd)}${task.hasTime ? " " + fmtTime(res.nd) : ""}`,
-    "info"
-  );
+  const withClone = { ...next, tasks: [res.clone, ...next.tasks] };
+  return silent
+    ? withClone
+    : pushToast(
+        withClone,
+        `Повтор создан → ${fmtDate(res.nd)}${task.hasTime ? " " + fmtTime(res.nd) : ""}`,
+        "info"
+      );
 }
 
 function closeTrackers(t: Task, now = Date.now()): Task {
@@ -302,9 +305,24 @@ function closeTrackers(t: Task, now = Date.now()): Task {
   return changed ? { ...t, trackedSec: t.trackedSec + added, entries } : t;
 }
 
-function pushToast(state: AppState, text: string, tone: Toast["tone"] = "info", undo = false): AppState {
-  const t: Toast = { id: uid(), text, tone, undo };
-  return { ...state, toasts: [...state.toasts.slice(-3), t] };
+function pushToast(
+  state: AppState,
+  text: string,
+  tone: Toast["tone"] = "info",
+  undo = false,
+  undoTaskIds?: string[],
+  undoNoteId?: string
+): AppState {
+  // Один баннер за раз: новый тост заменяет предыдущий, а одинаковые
+  // подряд сообщения не дублируются (но undo-тост всегда обновляем).
+  const same = state.toasts.find((t) => t.text === text && t.tone === tone);
+  if (same && !undo && !same.undo) return state;
+  const t: Toast = {
+    id: uid(), text, tone, undo,
+    ...(undoTaskIds?.length ? { undoTaskIds } : {}),
+    ...(undoNoteId ? { undoNoteId } : {}),
+  };
+  return { ...state, toasts: [t] };
 }
 
 function phaseDur(p: PomoState["phase"], s: Settings): number {
@@ -393,7 +411,7 @@ function reducer(state: AppState, a: Action): AppState {
       };
       // Завершение повторяющейся задачи через статус (доска/канбан/меню) тоже
       // создаёт следующий экземпляр — так же, как обычный чекбокс (task/toggle).
-      if (toDone) next = completeRecurring(task, next, now);
+      if (toDone) next = completeRecurring(task, next, now, a.silent);
       return next;
     }
     case "task/skip": {
@@ -427,7 +445,8 @@ function reducer(state: AppState, a: Action): AppState {
     case "task/delete": {
       const now = Date.now();
       const next = { ...state, tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? closeTrackers({ ...t, deletedAt: now }, now) : t)), lastDeleted: a.ids, selectedTaskId: a.ids.includes(state.selectedTaskId ?? "") ? null : state.selectedTaskId };
-      return pushToast(next, a.ids.length === 1 ? "Задача удалена" : `Удалено задач: ${a.ids.length}`, "danger", true);
+      if (a.silent) return next;
+      return pushToast(next, a.ids.length === 1 ? "Задача удалена" : `Удалено задач: ${a.ids.length}`, "danger", true, a.ids);
     }
     case "task/restore":
       return pushToast({ ...state, tasks: state.tasks.map((t) => (a.ids.includes(t.id) ? { ...t, deletedAt: null } : t)), lastDeleted: [] }, "Восстановлено", "ok");
@@ -563,7 +582,9 @@ function reducer(state: AppState, a: Action): AppState {
         },
         note?.title ? `Заметка «${note.title.slice(0, 40)}» удалена` : "Заметка удалена",
         "danger",
-        true
+        true,
+        undefined,
+        a.id
       );
     }
     case "note/restore":
@@ -628,8 +649,10 @@ function reducer(state: AppState, a: Action): AppState {
     }
     case "pomo/task":
       return { ...state, pomo: { ...state.pomo, taskId: a.taskId } };
-    case "toast/push":
-      return { ...state, toasts: [...state.toasts.slice(-3), a.toast] };
+    case "toast/push": {
+      const same = state.toasts.some((t) => t.text === a.toast.text && t.tone === a.toast.tone && !t.undo && !a.toast.undo);
+      return same ? state : { ...state, toasts: [a.toast] };
+    }
     case "toast/dismiss":
       return { ...state, toasts: state.toasts.filter((t) => t.id !== a.id) };
     case "unlock":
@@ -872,6 +895,16 @@ function persist(state: AppState): boolean {
 const backupData = (s: AppState): string =>
   JSON.stringify({ app: "fokus", version: 1, at: Date.now(), tasks: s.tasks, projects: s.projects, sessions: s.sessions, settings: s.settings, notes: s.notes });
 
+export interface VoiceResult {
+  kind: "command" | "task";
+  label: string;
+  /** Готовый текст последнего уведомления (для встроенного результата в модалке). */
+  message?: string;
+  tone?: Toast["tone"];
+}
+
+type Notify = (text: string, tone?: Toast["tone"], undo?: boolean) => void;
+
 export interface Api {
   toast: (text: string, tone?: Toast["tone"], undo?: boolean) => void;
   addTask: (input: Partial<Task> & { title: string }) => Task;
@@ -881,8 +914,9 @@ export interface Api {
   setStatus: (id: string, s: Status) => void;
   deleteTasks: (ids: string[]) => void;
   runCommand: (cmd: VoiceAction) => void;
-  handleVoiceText: (text: string) => Promise<{ kind: "command" | "task"; label: string }>;
-  handleVoiceCommand: (text: string) => Promise<void>;
+  /** inline=true — не показывает глобальный тост, а возвращает message/tone для модалки/HUD. */
+  handleVoiceText: (text: string, opts?: { inline?: boolean }) => Promise<VoiceResult>;
+  handleVoiceCommand: (text: string, opts?: { inline?: boolean }) => Promise<VoiceResult>;
   navigate: (s: Section) => void;
   setView: (v: ViewMode) => void;
   createBackup: (auto: boolean, download?: boolean) => void;
@@ -906,7 +940,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const toast = (text: string, tone: Toast["tone"] = "info", undo = false) =>
       dispatch({ type: "toast/push", toast: { id: uid(), text, tone, undo } });
 
-    const addTask = (input: Partial<Task> & { title: string }): Task => {
+    const createTask = (input: Partial<Task> & { title: string }): { task: Task; hint: string | null } => {
       const minOrder = Math.min(0, ...ref.current.tasks.map((t) => t.order));
       const task: Task = {
         id: uid(), notes: "", status: "todo", priority: 4, projectId: null,
@@ -917,13 +951,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       dispatch({ type: "task/add", task });
       const start = startOfDay(Date.now());
+      let hint: string | null = null;
       if (task.status !== "done" && (task.planDate != null && task.planDate < start + DAY || task.due !== null && task.due >= start && task.due < start + DAY)) {
         const n = ref.current.tasks.filter((t) =>
           !t.deletedAt && !t.archived && t.status !== "done" &&
           ((t.planDate != null && t.planDate >= start && t.planDate < start + DAY) || (t.due !== null && t.due >= start && t.due < start + DAY))
         ).length + 1;
-        if (n >= 5) toast(`Это уже ${n}-я задача на сегодня — может, хватит?`, "info");
+        if (n >= 5) hint = `Это уже ${n}-я задача на сегодня — может, хватит?`;
       }
+      return { task, hint };
+    };
+
+    const addTask = (input: Partial<Task> & { title: string }): Task => {
+      const { task, hint } = createTask(input);
+      if (hint) toast(hint, "info");
       return task;
     };
 
@@ -937,17 +978,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return pr.id;
     };
 
-    const addParsed = (p: ParsedTask): Task => {
+    const addParsed = (p: ParsedTask, notify: Notify = toast, onHint?: (hint: string) => void): Task => {
       const projectId = p.project ? ensureProject(p.project) : null;
       const sec = ref.current.section;
       // «Сегодня» — это план на сегодня, а не дедлайн: задача без даты получает planDate.
       const planDate = !p.due && sec.kind === "today" ? startOfDay(Date.now()) : null;
-      return addTask({
+      const { task, hint } = createTask({
         title: p.title || "Новая задача", due: p.due ?? null, hasTime: p.due ? p.hasTime : false, priority: p.priority,
         tags: p.tags, projectId: projectId ?? (sec.kind === "project" ? sec.id : null),
         recurrence: p.recurrence, estimateMin: p.estimateMin, planDate,
         reminderMin: p.due && p.hasTime ? 0 : null,
       });
+      if (hint) {
+        if (onHint) onHint(hint);
+        else notify(hint, "info");
+      }
+      return task;
     };
 
     const addNote = (input: Partial<Note> & { content: string; title?: string }): Note => {
@@ -977,15 +1023,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       dispatch({ type: "task/toggle", id });
     };
 
-    const setStatus = (id: string, s: Status) => {
+    const setStatus = (id: string, s: Status, silent = false) => {
       const t = ref.current.tasks.find((x) => x.id === id);
       if (s === "done" && t && t.status !== "done") playDone();
       // Повтор для рекуррентной задачи создаёт сам редьюсер (task/status),
       // в том числе когда статус меняют с доски или из меню.
-      dispatch({ type: "task/status", id, status: s });
+      dispatch({ type: "task/status", id, status: s, silent });
     };
 
-    const deleteTasks = (ids: string[]) => dispatch({ type: "task/delete", ids });
+    const deleteTasks = (ids: string[], silent = false) => dispatch({ type: "task/delete", ids, silent });
 
     const captureFromText = (text: string) => {
       const clean = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -1056,43 +1102,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const setView = (v: ViewMode) => dispatch({ type: "ui", patch: { view: v } });
 
     /** Общий перенос из голосовых команд и NLU: одинаковая семантика срока и hasTime. */
-    const rescheduleTask = (t: Task, target: MoveTarget) => {
+    const rescheduleTask = (t: Task, target: MoveTarget, notify: Notify = toast) => {
       if ("clear" in target) {
         dispatch({ type: "task/update", id: t.id, patch: { due: null, hasTime: false, reminderMin: null } });
-        toast(`Срок снят: ${t.title}`, "ok");
+        notify(`Срок снят: ${t.title}`, "ok");
         return;
       }
       if ("days" in target) {
         const old = t.due && t.hasTime ? new Date(t.due) : null;
         const due = atTime(addDays(Date.now(), target.days), old?.getHours() ?? 18, old?.getMinutes() ?? 0);
         dispatch({ type: "task/update", id: t.id, patch: { due, hasTime: !!old } });
-        toast(`Перенесено: ${t.title} → ${fmtDate(due)}${old ? " " + fmtTime(due) : ""}`, "ok");
+        notify(`Перенесено: ${t.title} → ${fmtDate(due)}${old ? " " + fmtTime(due) : ""}`, "ok");
         return;
       }
       dispatch({ type: "task/update", id: t.id, patch: { due: target.due, hasTime: target.hasTime } });
-      toast(`Перенесено: ${t.title} → ${fmtDate(target.due)}${target.hasTime ? " " + fmtTime(target.due) : ""}`, "ok");
+      notify(`Перенесено: ${t.title} → ${fmtDate(target.due)}${target.hasTime ? " " + fmtTime(target.due) : ""}`, "ok");
     };
 
-    const runCommand = (cmd: VoiceAction) => {
+    const runCommand = (cmd: VoiceAction, notify: Notify = toast, silent = false) => {
       switch (cmd.type) {
         case "show":
           navigate({ kind: cmd.target });
-          toast("Открыто: " + { today: "Сегодня", all: "Все задачи", upcoming: "План", analytics: "Аналитика" }[cmd.target], "info");
+          notify("Открыто: " + { today: "Сегодня", all: "Все задачи", upcoming: "План", analytics: "Аналитика" }[cmd.target], "info");
           break;
         case "delete_done": {
           const ids = ref.current.tasks.filter((t) => t.status === "done" && !t.deletedAt && !t.archived).map((t) => t.id);
-          if (ids.length) deleteTasks(ids);
-          else toast("Выполненных задач нет", "info");
+          if (ids.length) {
+            deleteTasks(ids, silent);
+            if (silent) notify(`Удалено задач: ${ids.length}`, "ok");
+          } else notify("Выполненных задач нет", "info");
           break;
         }
         case "focus_on":
           dispatch({ type: "ui", patch: { focusMode: true } });
           if (!ref.current.pomo.running) dispatch({ type: "pomo", op: "start" });
-          toast("Режим фокуса включён", "ok");
+          notify("Режим фокуса включён", "ok");
           break;
         case "pomo_start":
           dispatch({ type: "pomo", op: "start" });
-          toast(`Помодоро запущен · ${ref.current.settings.focusMin} мин`, "ok");
+          notify(`Помодоро запущен · ${ref.current.settings.focusMin} мин`, "ok");
           break;
         case "next_task": {
           const candidates = ref.current.tasks
@@ -1103,23 +1151,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             dispatch({ type: "task/status", id: t.id, status: "progress" });
             dispatch({ type: "pomo/task", taskId: t.id });
             dispatch({ type: "ui", patch: { selectedTaskId: t.id } });
-            toast("Следующая: " + t.title, "ok");
-          } else toast("Все задачи выполнены 🎉", "ok");
+            notify("Следующая: " + t.title, "ok");
+          } else notify("Все задачи выполнены 🎉", "ok");
           break;
         }
         case "stop":
           dispatch({ type: "pomo", op: "pause" });
           dispatch({ type: "track/stopAll" });
-          toast("Таймер и трекинг остановлены", "warn");
+          notify("Таймер и трекинг остановлены", "warn");
           break;
         case "project": {
           const name = cmd.name.toLowerCase();
           const pr = ref.current.projects.find((p) => p.name.toLowerCase() === name);
           if (pr) {
             navigate({ kind: "project", id: pr.id });
-            toast("Открыто: " + pr.name, "info");
+            notify("Открыто: " + pr.name, "info");
           } else {
-            toast("Проект не найден: " + cmd.name, "warn");
+            notify("Проект не найден: " + cmd.name, "warn");
           }
           break;
         }
@@ -1127,52 +1175,52 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const id = ref.current.pomo.taskId ?? ref.current.selectedTaskId;
           const t = id ? ref.current.tasks.find((x) => x.id === id) : null;
           if (t && t.status !== "done" && !t.deletedAt && !t.archived) {
-            setStatus(t.id, "done");
-            toast("Задача завершена: " + t.title, "ok");
+            setStatus(t.id, "done", silent);
+            notify("Задача завершена: " + t.title, "ok");
           } else {
-            toast("Нет текущей задачи для завершения", "info");
+            notify("Нет текущей задачи для завершения", "info");
           }
           break;
         }
         case "note": {
           const n = addNote({ content: cmd.text });
-          toast(`Заметка создана: ${n.title}`, "ok");
+          notify(`Заметка создана: ${n.title}`, "ok");
           break;
         }
         case "repeat": {
           const last = ref.current.lastVoiceText;
-          if (last) void handleVoiceText(last);
-          else toast("Нет фразы для повтора", "warn");
+          if (last) void interpretVoice(last, notify, silent);
+          else notify("Нет фразы для повтора", "warn");
           break;
         }
         case "digest": {
-          toast(buildDigest(ref.current.tasks, Date.now()), "info");
+          notify(buildDigest(ref.current.tasks, Date.now()), "info");
           break;
         }
         case "reschedule": {
           const t = pickTask(ref.current.tasks, cmd.query);
-          if (!t) { toast(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
+          if (!t) { notify(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
           const target = resolveMoveTarget(cmd.target);
-          if (!target) { toast(`Не понял срок: «${cmd.target}»`, "warn"); break; }
-          rescheduleTask(t, target);
+          if (!target) { notify(`Не понял срок: «${cmd.target}»`, "warn"); break; }
+          rescheduleTask(t, target, notify);
           break;
         }
         case "rename_task": {
           const t = pickTask(ref.current.tasks, cmd.query);
-          if (!t) { toast(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
+          if (!t) { notify(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
           const title = cmd.title.trim();
-          if (!title) { toast("Новое название пустое", "warn"); break; }
+          if (!title) { notify("Новое название пустое", "warn"); break; }
           dispatch({ type: "task/update", id: t.id, patch: { title } });
-          toast(`Переименовано: ${t.title} → ${title}`, "ok");
+          notify(`Переименовано: ${t.title} → ${title}`, "ok");
           break;
         }
         case "append_note": {
           const t = pickTask(ref.current.tasks, cmd.query);
-          if (!t) { toast(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
+          if (!t) { notify(`Задача не найдена: «${cmd.query}»`, "warn"); break; }
           const text = cmd.text.trim();
-          if (!text) { toast("Текст заметки пустой", "warn"); break; }
+          if (!text) { notify("Текст заметки пустой", "warn"); break; }
           dispatch({ type: "task/update", id: t.id, patch: { notes: joinNoteText(t.notes, text) } });
-          toast(`Заметка добавлена: ${t.title}`, "ok");
+          notify(`Заметка добавлена: ${t.title}`, "ok");
           break;
         }
       }
@@ -1186,7 +1234,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
      *   3) обычная фраза — задача через парсер (fallback).
      * ============================================================ */
 
-    const runDeterministic = (clean: string): boolean => {
+    const runDeterministic = (clean: string, notify: Notify): boolean => {
       // 1. Навигация: «покажи/открой ...» (без доп. текста после раздела)
       const navMatch = clean.match(
         /^(?:пожалуйста[,\s]+)?(?:покажи|показать|открой|открыть|перейди(?:\s+в)?|зайди(?:\s+в)?)\s+(?:мне\s+)?(заметк[аиу]?|настройк[аиу]?|аналитик[ауы]?|сегодня|на\s+сегодня|все\s+задачи|все|предстоящ(?:ие|их)?|план|календарь|архив)(?:\s*[.!?]*)$/i
@@ -1202,7 +1250,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           w.startsWith("архив") ? "archive" :
           "all";
         navigate({ kind } as Section);
-        toast(`Открыто: ${sectionLabel(kind)}`, "info");
+        notify(`Открыто: ${sectionLabel(kind)}`, "info");
         return true;
       }
 
@@ -1210,7 +1258,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (/^(?:пожалуйста[,\s]+)?(?:останови|выключи|стоп|прекрати)\s+(?:фокус|помодоро|таймер|трекинг|рекинг|рэкинг|запись)(?![а-яёa-z])/i.test(clean)) {
         dispatch({ type: "pomo", op: "pause" });
         dispatch({ type: "track/stopAll" });
-        toast("Остановлено", "warn");
+        notify("Остановлено", "warn");
         return true;
       }
 
@@ -1225,9 +1273,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           dispatch({ type: "pomo/task", taskId: t.id });
           dispatch({ type: "pomo", op: "start" });
           dispatch({ type: "ui", patch: { focusMode: true, selectedTaskId: t.id } });
-          toast(`Фокус на задаче: ${t.title}`, "ok");
+          notify(`Фокус на задаче: ${t.title}`, "ok");
         } else {
-          toast(`Задача не найдена: «${q}»`, "warn");
+          notify(`Задача не найдена: «${q}»`, "warn");
         }
         return true;
       }
@@ -1241,12 +1289,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const t = pickTask(ref.current.tasks, q);
         if (t) {
           const hasOpen = t.entries.some((e) => !e.end);
-          if (hasOpen) { toast("Трекинг уже идёт", "info"); return true; }
+          if (hasOpen) { notify("Трекинг уже идёт", "info"); return true; }
           dispatch({ type: "track/stopAll" });
           dispatch({ type: "track/toggle", id: t.id });
-          toast(`Трекинг: ${t.title}`, "ok");
+          notify(`Трекинг: ${t.title}`, "ok");
         } else {
-          toast(`Задача не найдена: «${q}»`, "warn");
+          notify(`Задача не найдена: «${q}»`, "warn");
         }
         return true;
       }
@@ -1280,9 +1328,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
     };
 
-    type VoiceResult = { kind: "command" | "task"; label: string };
-
-    const runNluAction = (action: NluAction, clean: string): VoiceResult | null => {
+    const runNluAction = (action: NluAction, clean: string, notify: Notify, silent = false): VoiceResult | null => {
       if (action.action === "none") return null;
       const done: VoiceResult = { kind: "command", label: clean };
       switch (action.action) {
@@ -1295,18 +1341,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             const mentioned = clean.toLowerCase().includes(rawProject.toLowerCase()) || /проект/i.test(clean);
             if (pr && mentioned) projectId = pr.id;
           }
-          const task = addTask({
+          const { task, hint } = createTask({
             title: action.title.trim() || "Новая задача",
             due,
             priority: (action.priority && action.priority >= 1 && action.priority <= 4 ? action.priority : 4) as Priority,
             projectId,
           });
-          toast(`Создано: ${task.title}${due ? " · " + fmtDate(due) : ""}`, "ok");
+          notify(`Создано: ${task.title}${due ? " · " + fmtDate(due) : ""}`, "ok");
+          if (hint) notify(hint, "info");
           return { kind: "task", label: task.title };
         }
         case "edit_task": {
           const t = pickTask(ref.current.tasks, action.query);
-          if (!t) { toast(`Задача не найдена: «${action.query}»`, "warn"); return done; }
+          if (!t) { notify(`Задача не найдена: «${action.query}»`, "warn"); return done; }
           const patch: Partial<Task> = {};
           if (action.title && action.title.trim()) patch.title = action.title.trim();
           if (action.notesReplace != null) patch.notes = action.notesReplace;
@@ -1327,7 +1374,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             }
           }
           dispatch({ type: "task/update", id: t.id, patch });
-          toast(`Задача обновлена: ${patch.title ?? t.title}`, "ok");
+          notify(`Задача обновлена: ${patch.title ?? t.title}`, "ok");
           return done;
         }
         case "complete_task": {
@@ -1338,50 +1385,50 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               (ref.current.selectedTaskId && ref.current.selectedTaskId !== "new"
                 ? ref.current.tasks.find((x) => x.id === ref.current.selectedTaskId)
                 : null);
-          if (!t) { toast(q ? `Задача не найдена: «${q}»` : "Нет текущей задачи", "warn"); return done; }
-          if (t.status !== "done") { setStatus(t.id, "done"); toast(`Задача завершена: ${t.title}`, "ok"); }
-          else toast("Задача уже выполнена", "info");
+          if (!t) { notify(q ? `Задача не найдена: «${q}»` : "Нет текущей задачи", "warn"); return done; }
+          if (t.status !== "done") { setStatus(t.id, "done", silent); notify(`Задача завершена: ${t.title}`, "ok"); }
+          else notify("Задача уже выполнена", "info");
           return done;
         }
         case "delete_task": {
           const t = pickTask(ref.current.tasks, action.query);
-          if (!t) { toast(`Задача не найдена: «${action.query}»`, "warn"); return done; }
-          deleteTasks([t.id]);
-          toast(`Удалена задача: ${t.title}`, "warn");
+          if (!t) { notify(`Задача не найдена: «${action.query}»`, "warn"); return done; }
+          deleteTasks([t.id], silent);
+          if (silent) notify(`Удалена задача: ${t.title}`, "warn");
           return done;
         }
         case "start_track": {
           const t = pickTask(ref.current.tasks, action.query);
-          if (!t) { toast(`Задача не найдена: «${action.query}»`, "warn"); return done; }
+          if (!t) { notify(`Задача не найдена: «${action.query}»`, "warn"); return done; }
           const open = t.entries.some((e) => !e.end);
-          if (open) { toast("Трекинг уже идёт", "info"); return done; }
+          if (open) { notify("Трекинг уже идёт", "info"); return done; }
           dispatch({ type: "track/stopAll" });
           dispatch({ type: "track/toggle", id: t.id });
-          toast(`Трекинг: ${t.title}`, "ok");
+          notify(`Трекинг: ${t.title}`, "ok");
           return done;
         }
         case "stop_track":
           dispatch({ type: "track/stopAll" });
-          toast("Трекинг остановлен", "warn");
+          notify("Трекинг остановлен", "warn");
           return done;
         case "focus_task": {
           const t = pickTask(ref.current.tasks, action.query);
-          if (!t) { toast(`Задача не найдена: «${action.query}»`, "warn"); return done; }
+          if (!t) { notify(`Задача не найдена: «${action.query}»`, "warn"); return done; }
           dispatch({ type: "pomo/task", taskId: t.id });
           dispatch({ type: "pomo", op: "start" });
           dispatch({ type: "ui", patch: { focusMode: true, selectedTaskId: t.id } });
-          toast(`Фокус на задаче: ${t.title}`, "ok");
+          notify(`Фокус на задаче: ${t.title}`, "ok");
           return done;
         }
         case "create_note": {
           const n = addNote({ title: action.title ?? undefined, content: action.text });
           dispatch({ type: "ui", patch: { section: { kind: "notes" }, selectedNoteId: n.id } });
-          toast(`Заметка создана: ${n.title}`, "ok");
+          notify(`Заметка создана: ${n.title}`, "ok");
           return { kind: "command", label: `заметка «${n.title}»` };
         }
         case "edit_note": {
           const n = pickNote(ref.current.notes, action.query);
-          if (!n) { toast(`Заметка не найдена: «${action.query}»`, "warn"); return done; }
+          if (!n) { notify(`Заметка не найдена: «${action.query}»`, "warn"); return done; }
           let content = n.content;
           if (action.replace != null) content = action.replace;
           if (action.append != null) content = joinNoteText(content, action.append);
@@ -1390,7 +1437,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (action.title && action.title.trim()) patch.title = action.title.trim();
           dispatch({ type: "note/update", id: n.id, patch });
           dispatch({ type: "ui", patch: { section: { kind: "notes" }, selectedNoteId: n.id } });
-          toast(`Заметка обновлена: ${patch.title ?? n.title}`, "ok");
+          notify(`Заметка обновлена: ${patch.title ?? n.title}`, "ok");
           return done;
         }
         case "open": {
@@ -1398,45 +1445,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           if (action.project) {
             const pr = ref.current.projects.find((p) => p.name.toLowerCase() === action.project!.toLowerCase());
             if (pr) navigate({ kind: "project", id: pr.id });
-            else toast(`Проект не найден: «${action.project}»`, "warn");
+            else notify(`Проект не найден: «${action.project}»`, "warn");
           }
           if (action.tag) navigate({ kind: "tag", name: action.tag });
           if (action.note) {
             const n = pickNote(ref.current.notes, action.note);
             if (n) {
               dispatch({ type: "ui", patch: { section: { kind: "notes" }, selectedNoteId: n.id } });
-              toast(`Открыта заметка: ${n.title}`, "info");
+              notify(`Открыта заметка: ${n.title}`, "info");
             } else {
               dispatch({ type: "ui", patch: { section: { kind: "notes" } } });
-              toast("Заметки открыты", "info");
+              notify("Заметки открыты", "info");
             }
           }
           return done;
         }
         case "start_pomo":
           dispatch({ type: "pomo", op: "start" });
-          toast("Помодоро запущен", "ok");
+          notify("Помодоро запущен", "ok");
           return done;
         case "stop":
           dispatch({ type: "pomo", op: "pause" });
           dispatch({ type: "track/stopAll" });
-          toast("Остановлено", "warn");
+          notify("Остановлено", "warn");
           return done;
         case "delete_done": {
           const ids = ref.current.tasks.filter((t) => t.status === "done" && !t.deletedAt && !t.archived).map((t) => t.id);
-          if (ids.length) deleteTasks(ids);
-          else toast("Выполненных задач нет", "info");
+          if (ids.length) {
+            deleteTasks(ids, silent);
+            if (silent) notify(`Удалено задач: ${ids.length}`, "ok");
+          } else notify("Выполненных задач нет", "info");
           return done;
         }
         case "digest":
-          toast(buildDigest(ref.current.tasks, Date.now()), "info");
+          notify(buildDigest(ref.current.tasks, Date.now()), "info");
           return done;
         case "reschedule": {
           const t = pickTask(ref.current.tasks, action.query);
-          if (!t) { toast(`Задача не найдена: «${action.query}»`, "warn"); return done; }
+          if (!t) { notify(`Задача не найдена: «${action.query}»`, "warn"); return done; }
           const target = resolveMoveTarget(action.target);
-          if (!target) { toast(`Не понял срок: «${action.target}»`, "warn"); return done; }
-          rescheduleTask(t, target);
+          if (!target) { notify(`Не понял срок: «${action.target}»`, "warn"); return done; }
+          rescheduleTask(t, target, notify);
           return done;
         }
       }
@@ -1447,16 +1496,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         return await nlu(clean, buildNluContext());
       } catch (e) {
-        console.warn("NLU недоступна, используем парсер", e);
+        console.warn("[NLU] ошибка, используем резервный парсер:", e);
         return { action: "none" };
       }
     };
 
-    const interpretVoice = async (text: string): Promise<VoiceResult> => {
+    const interpretVoice = async (text: string, notify: Notify, silent = false): Promise<VoiceResult> => {
       const clean = text.trim();
       if (!clean) return { kind: "command", label: "" };
       // 1. Детерминированные команды (работают даже без Ollama)
-      if (runDeterministic(clean)) {
+      if (runDeterministic(clean, notify)) {
         dispatch({ type: "ui", patch: { lastVoiceText: clean } });
         return { kind: "command", label: clean };
       }
@@ -1464,29 +1513,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (cmd) {
         // «Повтори» не должно затирать фразу, которую как раз повторяем.
         if (cmd.type !== "repeat") dispatch({ type: "ui", patch: { lastVoiceText: clean } });
-        runCommand(cmd);
+        runCommand(cmd, notify, silent);
         return { kind: "command", label: clean };
       }
       dispatch({ type: "ui", patch: { lastVoiceText: clean } });
 
       // 2. NLU через локальную Ollama
-      const viaNlu = runNluAction(await nluSafe(clean), clean);
+      const viaNlu = runNluAction(await nluSafe(clean), clean, notify, silent);
       if (viaNlu) return viaNlu;
 
       // 3. Обычная фраза — задача через парсер
       const m = clean.match(/^(?:добавь|создай|новая)\s+задачу[:\s]+(.*)/i);
       const taskText = m && m[1].trim() ? m[1].trim() : clean;
-      const t = addParsed(parseTask(taskText));
-      toast(`Создано: ${t.title}`, "ok");
+      let hint: string | null = null;
+      const t = addParsed(parseTask(taskText), notify, (h) => { hint = h; });
+      notify(`Создано: ${t.title}`, "ok");
+      if (hint) notify(hint, "info");
       return { kind: "task", label: t.title };
     };
 
-    const handleVoiceText = interpretVoice;
+    /** Один голосовой маршрут для модалки (inline) и wake word (глобальный тост). */
+    const runVoice = async (text: string, inline: boolean): Promise<VoiceResult> => {
+      const feedback: { text: string; tone: Toast["tone"] }[] = [];
+      const notify: Notify = inline
+        ? (message, tone = "info") => { feedback.push({ text: message, tone }); }
+        : toast;
+      const result = await interpretVoice(text, notify, inline);
+      const last = feedback[feedback.length - 1];
+      return inline && last ? { ...result, message: last.text, tone: last.tone } : result;
+    };
 
-    const handleVoiceCommand = async (text: string) => {
+    const handleVoiceText = (text: string, opts?: { inline?: boolean }) => runVoice(text, !!opts?.inline);
+
+    const handleVoiceCommand = (text: string, opts?: { inline?: boolean }) => {
       // Wake word, кнопка микрофона и быстрый ввод идут одним путём:
       // команды → NLU → задача. Без Ollama фраза всё равно создаст задачу.
-      await interpretVoice(text);
+      return runVoice(text, !!opts?.inline);
     };
 
     const createBackup = (auto: boolean, download = false) => {

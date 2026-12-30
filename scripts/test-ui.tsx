@@ -95,6 +95,8 @@ async function main() {
   const row = byText(".card", "Тестовая задача");
   await click(row?.querySelector('button[title="Удалить"]'), "удаление");
   ok(text().includes("Задача удалена"), "тост удаления");
+  ok(doc.querySelectorAll(".toast-banner").length === 1, "один баннер за раз");
+  ok(doc.querySelector(".toast-layer")?.parentElement === doc.body, "слой тостов вынесен в body через портал");
   await click(byText("button", "Вернуть"), "undo");
   ok(text().includes("Восстановлено"), "восстановлено");
 

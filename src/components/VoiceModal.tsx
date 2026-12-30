@@ -28,6 +28,7 @@ export default function VoiceModal() {
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState(0);
   const [result, setResult] = useState("");
+  const [resultTone, setResultTone] = useState<"ok" | "info" | "warn" | "danger">("ok");
   const [ollama, setOllama] = useState<{ available: boolean; model: string | null } | null>(null);
   const recRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const timers = useRef<number[]>([]);
@@ -51,7 +52,7 @@ export default function VoiceModal() {
   };
 
   useEffect(() => {
-    if (open) { setPhase("idle"); setText(""); setInput(""); setResult(""); setStep(0); setBusy(false); }
+    if (open) { setPhase("idle"); setText(""); setInput(""); setResult(""); setResultTone("ok"); setStep(0); setBusy(false); }
     return () => { recRef.current?.abort(); timers.current.forEach(clearTimeout); };
   }, [open]);
 
@@ -101,8 +102,10 @@ export default function VoiceModal() {
             startWith(browserSR, true);
             return;
           }
-          setPhase("idle");
-          api.toast("Не удалось распознать. Проверьте микрофон и повторите", "warn");
+          setText("");
+          setResultTone("warn");
+          setResult("Не удалось распознать. Проверьте микрофон и повторите");
+          setPhase("done");
         };
         rec.onend = () => setPhase((p) => (p === "listening" && recRef.current === rec ? "idle" : p));
         rec.start();
@@ -121,11 +124,15 @@ export default function VoiceModal() {
     if (busy) return;
     setBusy(true);
     try {
-      const r = await api.handleVoiceText(text);
+      // inline: результат показываем здесь, в модалке, без дублирующего тоста.
+      const r = await api.handleVoiceText(text, { inline: true });
+      const tone = r.tone ?? "ok";
+      const failed = tone === "warn" || tone === "danger";
+      setResultTone(tone);
       setResult(
-        r.kind === "command"
-          ? (r.label === text ? `Команда выполнена: «${text}»` : `Готово: ${r.label}`)
-          : `Задача создана: «${r.label}»`
+        r.kind === "task" && !failed
+          ? `Задача создана: «${r.label}»`
+          : r.message ?? (r.kind === "command" && r.label === text ? `Команда выполнена: «${text}»` : `Готово: ${r.label}`)
       );
       setPhase("done");
     } finally {
@@ -215,10 +222,14 @@ export default function VoiceModal() {
           </div>
         )}
 
-        {(phase === "preview" || phase === "done") && text && (
+        {(phase === "preview" || phase === "done") && (text || (phase === "done" && result)) && (
           <div className="card mb-4 p-4 anim-pop">
-            <div className="mb-2 font-mono text-[12px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>транскрипт</div>
-            <div className="text-[14px] font-medium">«{text}»</div>
+            {text && (
+              <>
+                <div className="mb-2 font-mono text-[12px] uppercase tracking-wider" style={{ color: "var(--faint)" }}>транскрипт</div>
+                <div className="text-[14px] font-medium">«{text}»</div>
+              </>
+            )}
             {phase === "preview" && (
               command ? (
                 <div className="mt-3 flex items-center gap-2">
@@ -241,8 +252,9 @@ export default function VoiceModal() {
               ) : null
             )}
             {phase === "done" && (
-              <div className="mt-3 flex items-center gap-2 text-[14px] font-semibold" style={{ color: "var(--ok)" }}>
-                <Check size={14} />{result}
+              <div className="mt-3 flex items-start gap-2 text-[14px] font-semibold" style={{ color: resultTone === "ok" ? "var(--ok)" : resultTone === "info" ? "var(--info)" : resultTone === "warn" ? "var(--warn)" : "var(--danger)" }}>
+                {resultTone === "ok" || resultTone === "info" ? <Check size={15} className="mt-0.5 flex-none" /> : <AlertTriangle size={15} className="mt-0.5 flex-none" />}
+                <span className="min-w-0 whitespace-pre-line">{result}</span>
               </div>
             )}
           </div>

@@ -175,6 +175,10 @@ export interface Toast {
   text: string;
   tone: "ok" | "info" | "warn" | "danger";
   undo?: boolean;
+  /** Какие задачи вернуть по кнопке «Вернуть» (привязано к конкретному тосту). */
+  undoTaskIds?: string[];
+  /** Какую заметку вернуть по кнопке «Вернуть». */
+  undoNoteId?: string;
   icon?: string;
 }
 

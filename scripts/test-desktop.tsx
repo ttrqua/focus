@@ -101,6 +101,7 @@ async function main() {
   await click(byText("Создать задачу"));
   await wait();
   ok(text().includes("Задача создана"), "задача из голоса");
+  ok(doc.querySelector(".toast-banner") === null, "результат голоса только inline — без дублирующего тоста");
 
   console.log("Напоминания и копии:");
   const sync = calls.filter((c) => c.cmd === "set_reminders").pop();

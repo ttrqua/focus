@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { CheckCircle2, AlertTriangle, LoaderCircle, Mic } from "lucide-react";
 import {
   isDesktop,
   syncReminders,
@@ -29,8 +31,16 @@ import ArchitectureView from "./views/ArchitectureView";
 import NotesView from "./views/NotesView";
 import OverviewView from "./views/OverviewView";
 import { WakeWordListener } from "./wakeWord";
+import { ollamaStatus } from "./nlu";
 
 type WakeState = "idle" | "hearing" | "recognizing" | "command" | "disabled";
+type WakeResult = { text: string; tone: "ok" | "info" | "warn" | "danger" };
+const WAKE_TONE: Record<WakeResult["tone"], string> = {
+  ok: "var(--ok)",
+  info: "var(--info)",
+  warn: "var(--warn)",
+  danger: "var(--danger)",
+};
 
 interface AssetsProgress {
   phase: string;
@@ -52,11 +62,26 @@ function Shell() {
   const taskSection = isTaskSection(state.section.kind);
   const sectionKey = JSON.stringify(state.section);
   const [wakeState, setWakeState] = useState<WakeState>("idle");
+  const [wakeBusy, setWakeBusy] = useState(false);
+  const [wakeResult, setWakeResult] = useState<WakeResult | null>(null);
   const [upd, setUpd] = useState<UpdateProgress>({ phase: "idle" });
   const [assets, setAssets] = useState<AssetsProgress | null>(null);
 
   // Прогресс автообновления (плагин updater)
   useEffect(() => onUpdateProgress(setUpd), []);
+
+  // Сразу пишем в консоль, работает ли NLU и какая модель выбрана.
+  useEffect(() => {
+    void ollamaStatus().catch((e) => console.warn("[NLU] не удалось проверить Ollama:", e));
+  }, []);
+
+  // Результат wake word держится в HUD несколько секунд.
+  useEffect(() => {
+    if (!wakeResult) return;
+    const ms = wakeResult.tone === "warn" || wakeResult.tone === "danger" ? 7000 : 5000;
+    const h = window.setTimeout(() => setWakeResult(null), ms);
+    return () => window.clearTimeout(h);
+  }, [wakeResult]);
 
   // Проверка обновлений при старте и раз в 4 часа
   useEffect(() => {
@@ -200,25 +225,46 @@ function Shell() {
   }, [api]);
 
   useEffect(() => {
+    let disposed = false;
     if (!isDesktop || !state.settings.handsFree || state.voiceOpen || assets !== null) {
       wakeRef.current?.stop();
       wakeRef.current = null;
       setWakeState("disabled");
+      setWakeBusy(false);
+      setWakeResult(null);
       return;
     }
     if (!wakeRef.current) {
+      setWakeResult(null);
+      setWakeBusy(false);
       wakeRef.current = new WakeWordListener({
         lang: state.settings.whisperLang,
         model: state.settings.whisperModel,
         silenceMs: state.settings.wakeSilenceSec * 1000,
         onCommand: (text) => {
-          void api.handleVoiceCommand(text);
-        },
-        onActivation: () => {
-          api.toast("Слушаю…", "info");
+          if (disposed) return;
+          setWakeResult(null);
+          setWakeBusy(true);
+          void api.handleVoiceCommand(text, { inline: true })
+            .then((r) => {
+              if (disposed) return;
+              setWakeResult({
+                text: r.message ?? (r.kind === "task" ? `Создано: ${r.label}` : `Готово: ${r.label}`),
+                tone: r.tone ?? "ok",
+              });
+            })
+            .catch((e) => {
+              console.error("wake command:", e);
+              if (!disposed) setWakeResult({ text: "Не удалось выполнить команду", tone: "danger" });
+            })
+            .finally(() => {
+              if (!disposed) setWakeBusy(false);
+            });
         },
         onStateChange: (st) => {
+          if (disposed) return;
           setWakeState(st);
+          if (st === "hearing") setWakeResult(null);
           console.log("[wake] state:", st);
         },
         onError: (e) => {
@@ -228,6 +274,7 @@ function Shell() {
       void wakeRef.current.start();
     }
     return () => {
+      disposed = true;
       wakeRef.current?.stop();
       wakeRef.current = null;
     };
@@ -248,6 +295,40 @@ function Shell() {
 
   const view = state.view;
   const fullHeight = (taskSection && view !== "list") || state.section.kind === "notes";
+
+  const wakeVisible =
+    isDesktop &&
+    state.settings.handsFree &&
+    (wakeBusy || !!wakeResult || wakeState === "hearing" || wakeState === "recognizing" || wakeState === "command");
+  let wakeText = "";
+  let wakeColor = "var(--accent)";
+  let wakeIcon: ReactNode = <Mic size={14} />;
+  let wakeKey: string = wakeState;
+  if (wakeResult) {
+    wakeText = wakeResult.text;
+    wakeColor = WAKE_TONE[wakeResult.tone];
+    wakeIcon = wakeResult.tone === "ok" || wakeResult.tone === "info"
+      ? <CheckCircle2 size={15} />
+      : <AlertTriangle size={15} />;
+    wakeKey = `result:${wakeResult.text}`;
+  } else if (wakeBusy) {
+    wakeText = "Выполняю…";
+    wakeColor = "var(--accent)";
+    wakeIcon = <LoaderCircle size={15} className="animate-spin" />;
+    wakeKey = "busy";
+  } else if (wakeState === "hearing") {
+    wakeText = "Слышу…";
+    wakeColor = "var(--danger)";
+    wakeIcon = <Mic size={14} />;
+  } else if (wakeState === "recognizing") {
+    wakeText = "Распознаю…";
+    wakeColor = "var(--accent)";
+    wakeIcon = <LoaderCircle size={15} className="animate-spin" />;
+  } else if (wakeState === "command") {
+    wakeText = "Слушаю команду…";
+    wakeColor = "var(--ok)";
+    wakeIcon = <Mic size={14} />;
+  }
 
   return (
     <div className="relative z-10 flex h-full">
@@ -303,41 +384,19 @@ function Shell() {
       <Editor />
       <Toasts />
 
-      {/* Индикатор wake word */}
-      {isDesktop &&
-        state.settings.handsFree &&
-        (wakeState === "hearing" || wakeState === "recognizing" || wakeState === "command") && (
-          <div
-            className="glass-soft fixed bottom-4 right-4 z-[100] flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold"
-            style={{ color: "var(--text)" }}
-          >
-            <span className="relative flex h-2 w-2">
-              <span
-                className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75"
-                style={{
-                  background:
-                    wakeState === "hearing"
-                      ? "var(--danger)"
-                      : wakeState === "recognizing"
-                      ? "var(--accent)"
-                      : "var(--ok)",
-                }}
-              />
-              <span
-                className="relative inline-flex h-2 w-2 rounded-full"
-                style={{
-                  background:
-                    wakeState === "hearing"
-                      ? "var(--danger)"
-                      : wakeState === "recognizing"
-                      ? "var(--accent)"
-                      : "var(--ok)",
-                }}
-              />
-            </span>
-            {wakeState === "hearing" ? "Слышу…" : wakeState === "recognizing" ? "Распознаю…" : "Слушаю команду…"}
-          </div>
-        )}
+      {/* Единый HUD wake word: фазы распознавания и результат в одной капсуле */}
+      {wakeVisible && (
+        <div
+          key={wakeKey}
+          className="wake-hud"
+          role="status"
+          aria-live="polite"
+          style={{ "--tone": wakeColor } as CSSProperties}
+        >
+          <span className="wake-hud-icon" aria-hidden="true">{wakeIcon}</span>
+          <span className="wake-hud-text">{wakeText}</span>
+        </div>
+      )}
 
       {/* Прогресс автообновления */}
       {upd.phase !== "idle" && upd.phase !== "checking" && (
